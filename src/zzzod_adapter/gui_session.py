@@ -75,7 +75,7 @@ class _GuiSession(ModeWorker):
             self.cur_user_config, ZzzOdUserConfig
         ):
             return "绝区零一条龙账号配置类型错误"
-        root = self.expander.script_config.Info.RootPath
+        root = self.expander.script_config.info.root_path
         if root is None:
             return "请先配置绝区零一条龙安装目录"
         self.root_path = root.resolve()
@@ -140,7 +140,7 @@ class _GuiSession(ModeWorker):
                 active_idx=slot,
                 after_done=None
                 if self.view_only
-                else str(self.cur_user_config.OneDragon.AfterDone or "关闭游戏"),
+                else str(self.cur_user_config.one_dragon.after_done or "关闭游戏"),
             )
             if self.view_only:
                 logger.info(
@@ -160,7 +160,7 @@ class _GuiSession(ModeWorker):
                         meta=collect_mas_user_info(self.cur_user_config),
                     )
                 cfg = self.cur_user_config
-                apps = json.loads(cfg.OneDragon.AppList or "[]")
+                apps = json.loads(cfg.one_dragon.app_list or "[]")
                 if not isinstance(apps, list):
                     raise ValueError("一条龙任务编排数据异常, 请重新编辑任务配置")
                 directory = instance_dir(self.root_path, slot)
@@ -214,18 +214,20 @@ class _GuiSession(ModeWorker):
             return
         slot_dir = instance_dir(self.root_path, slot)
         account = read_game_account(slot_dir)
-        account_fields = type(cfg.Game).model_validate(
+        account_fields = type(cfg.game_options).model_validate(
             {
-                "GameRegion": str(account.get("game_region") or "cn"),
-                "GamePath": str(account.get("game_path") or ""),
-                "GameLanguage": str(account.get("game_language") or "cn"),
-                "BilibiliAccountName": str(account.get("bilibili_account_name") or ""),
+                "game_region": str(account.get("game_region") or "cn"),
+                "game_path": str(account.get("game_path") or ""),
+                "game_language": str(account.get("game_language") or "cn"),
+                "bilibili_account_name": str(
+                    account.get("bilibili_account_name") or ""
+                ),
             }
         )
-        cfg.Game.GameRegion = account_fields.GameRegion
-        cfg.Game.GamePath = account_fields.GamePath
-        cfg.Game.GameLanguage = account_fields.GameLanguage
-        cfg.Game.BilibiliAccountName = account_fields.BilibiliAccountName
+        cfg.game_options.game_region = account_fields.game_region
+        cfg.game_options.game_path = account_fields.game_path
+        cfg.game_options.game_language = account_fields.game_language
+        cfg.game_options.bilibili_account_name = account_fields.bilibili_account_name
         await cfg.commit()
         if str(account.get("account") or "").strip():
             cfg.info.id = str(account.get("account"))
@@ -237,34 +239,34 @@ class _GuiSession(ModeWorker):
         # MAS 字段，否则下次注入会被本页旧值覆盖）；缺失键合并上游默认值；
         # -use-d3d12 拆到 Dx12 开关，高级参数只存其余部分（勾选框为唯一权威）
         game_cfg = read_game(slot_dir)
-        cfg.Game.LaunchArgument = bool(game_cfg.get("launch_argument", False))
+        cfg.game_options.launch_argument = bool(game_cfg.get("launch_argument", False))
         await cfg.commit()
-        launch_fields = type(cfg.Game).model_validate(
+        launch_fields = type(cfg.game_options).model_validate(
             {
-                "ScreenSize": str(game_cfg.get("screen_size") or "1920x1080"),
-                "FullScreen": str(game_cfg.get("full_screen") or "0"),
-                "Monitor": str(game_cfg.get("monitor") or "1"),
+                "screen_size": str(game_cfg.get("screen_size") or "1920x1080"),
+                "full_screen": str(game_cfg.get("full_screen") or "0"),
+                "monitor": str(game_cfg.get("monitor") or "1"),
             }
         )
-        cfg.Game.ScreenSize = launch_fields.ScreenSize
-        cfg.Game.FullScreen = launch_fields.FullScreen
-        cfg.Game.PopupWindow = bool(game_cfg.get("popup_window", False))
+        cfg.game_options.screen_size = launch_fields.screen_size
+        cfg.game_options.full_screen = launch_fields.full_screen
+        cfg.game_options.popup_window = bool(game_cfg.get("popup_window", False))
         has_dx12, advance_rest = split_dx12_argument(
             str(game_cfg.get("launch_argument_advance") or "")
         )
-        cfg.Game.Dx12 = has_dx12
-        cfg.Game.LaunchArgumentAdvance = advance_rest
-        cfg.Game.Monitor = launch_fields.Monitor
+        cfg.game_options.dx12 = has_dx12
+        cfg.game_options.launch_argument_advance = advance_rest
+        cfg.game_options.monitor = launch_fields.monitor
         await cfg.commit()
         all_apps = normalize_app_group_entries(read_app_group(slot_dir))
-        cfg.OneDragon.AppList = json.dumps(all_apps, ensure_ascii=False)
+        cfg.one_dragon.app_list = json.dumps(all_apps, ensure_ascii=False)
         await cfg.commit()
         # 「结束后」：视图由会话注入该键，GUI 所见即可回读；必须在
         # restore_instance_view 还原前执行（本函数由 final_task 在还原前调用）
-        cfg.OneDragon.AfterDone = (
-            type(cfg.OneDragon)
-            .model_validate({"AfterDone": read_after_done(self.root_path)})
-            .AfterDone
+        cfg.one_dragon.after_done = (
+            type(cfg.one_dragon)
+            .model_validate({"after_done": read_after_done(self.root_path)})
+            .after_done
         )
         await cfg.commit()
         logger.info(

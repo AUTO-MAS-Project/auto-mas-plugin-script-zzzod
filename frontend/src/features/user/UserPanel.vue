@@ -2,7 +2,7 @@
 import { computed, onMounted, onScopeDispose, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
+import { BasicInfoBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
 import { FieldLabelWithHint, NoData, SectionCard } from '@auto-mas/ui'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
 import { translatePanelLabel } from '../../shared/panelLabels'
@@ -22,6 +22,7 @@ import LaunchArgumentFields from './LaunchArgumentFields.vue'
 import NativeAccountSection from './NativeAccountSection.vue'
 import TaskBoard from './TaskBoard.vue'
 import TeamSettings from './TeamSettings.vue'
+import UserConfigSource from './UserConfigSource.vue'
 import UserGame from './UserGame.vue'
 
 const props = defineProps<{ panel: PluginPanelContext }>()
@@ -71,31 +72,6 @@ const launchArgsOpen = ref<string[]>([])
 
 const nativeMode = computed(() => config.value.info?.mode === 'native')
 const hasRoot = computed(() => Boolean(scriptRoot.value))
-const configModeOptions = computed(() => [
-  {
-    value: 'shared',
-    title: t('configModeShared'),
-    description: t('configModeSharedDesc'),
-    icon: 'database' as const,
-    disabled: true,
-    disabledReason: t('scriptModeDisabled'),
-  },
-  {
-    value: 'independent',
-    title: t('configModeIndependent'),
-    description: t('configModeIndependentDesc'),
-    icon: 'database' as const,
-  },
-  {
-    value: 'native',
-    title: t('configModeNative'),
-    description: t('configModeNativeDesc'),
-    icon: 'setting' as const,
-  },
-])
-const configModeAlert = computed(() =>
-  nativeMode.value ? t('configSourceDirectAlert') : t('configSourceUserAlert')
-)
 const taskDescription = computed(() => {
   const labels = {
     openConfig: openConfigLabel.value,
@@ -154,12 +130,12 @@ const launcherOptions = computed(() => [
 ])
 const launchArgs = computed(() => native.value?.launchArgs ?? null)
 const afterDoneValue = computed(() =>
-  nativeMode.value ? String(native.value?.afterDone ?? '无') : String(config.value.OneDragon?.AfterDone ?? '关闭游戏')
+  nativeMode.value ? String(native.value?.afterDone ?? '无') : String(config.value.one_dragon?.after_done ?? '关闭游戏')
 )
 const launchArgumentOn = computed(() =>
   nativeMode.value
     ? Boolean(launchArgs.value?.launch_argument)
-    : Boolean(config.value.Game?.LaunchArgument)
+    : Boolean(config.value.game_options?.launch_argument)
 )
 const taskScope = computed(() =>
   JSON.stringify([
@@ -174,7 +150,7 @@ type SavedAppEntry = { app_id: string; enabled: boolean }
 function parseSavedAppList(): SavedAppEntry[] | null {
   let raw: unknown
   try {
-    raw = JSON.parse(String(config.value.OneDragon?.AppList || '[]'))
+    raw = JSON.parse(String(config.value.one_dragon?.app_list || '[]'))
   } catch (cause) {
     if (cause instanceof SyntaxError) return null
     throw cause
@@ -598,7 +574,7 @@ function replaceActiveSlots(
 
 async function saveIndependentAppList(next: SavedAppEntry[]) {
   const result = await panel.saveConfig(
-    [{ group: 'OneDragon', field: 'AppList', value: JSON.stringify(next) }],
+    [{ group: 'one_dragon', field: 'app_list', value: JSON.stringify(next) }],
     'commit'
   )
   if (!result.ok) throw new Error(result.message || t('saveFailed'))
@@ -733,33 +709,33 @@ function setNativeAccountValue(key: string, value: string) {
 
 function saveGame(field: string, value: Value) {
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'Game', field: field, value: value }], 'commit')
+    const result = await panel.saveConfig([{ group: 'game_options', field: field, value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
 
 function saveGameScreenSize(value: string) {
-  saveGame('ScreenSize', value)
+  saveGame('screen_size', value)
 }
 
 function saveGameFullScreen(value: string) {
-  saveGame('FullScreen', value)
+  saveGame('full_screen', value)
 }
 
 function saveGamePopupWindow(value: boolean) {
-  saveGame('PopupWindow', value)
+  saveGame('popup_window', value)
 }
 
 function saveGameDx12(value: boolean) {
-  saveGame('Dx12', value)
+  saveGame('dx12', value)
 }
 
 function saveGameMonitor(value: string) {
-  saveGame('Monitor', value)
+  saveGame('monitor', value)
 }
 
 function saveGameAdvancedArguments(value: string) {
-  saveGame('LaunchArgumentAdvance', value)
+  saveGame('launch_argument_advance', value)
 }
 
 function saveAfterDone(next: unknown) {
@@ -769,7 +745,7 @@ function saveAfterDone(next: unknown) {
     return
   }
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'OneDragon', field: 'AfterDone', value: value }], 'commit')
+    const result = await panel.saveConfig([{ group: 'one_dragon', field: 'after_done', value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
@@ -796,7 +772,7 @@ function saveLaunchArgument(raw: unknown) {
     return
   }
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'Game', field: 'LaunchArgument', value: value }], 'commit')
+    const result = await panel.saveConfig([{ group: 'game_options', field: 'launch_argument', value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
@@ -873,15 +849,7 @@ onUnmounted(() => {
     <a-alert v-if="!hasRoot && !loading" type="info" show-icon :message="t('rootPathRequired')" />
 
     <BasicInfoBlock :panel="panel">
-      <ConfigSourceBlock
-        :panel="panel"
-        embedded
-        :show-actions="true"
-        :show-quick-config="false"
-        :options="configModeOptions"
-        :alert-message="configModeAlert"
-        :base-binding="{ group: 'info', field: 'mode' }"
-      />
+      <UserConfigSource :panel="panel" />
 
       <template v-if="hasRoot">
         <a-form-item v-if="nativeMode">
@@ -1087,12 +1055,12 @@ onUnmounted(() => {
               </template>
               <LaunchArgumentFields :panel="panel"
                 v-else
-                :screen-size="String(config.Game?.ScreenSize ?? '1920x1080')"
-                :full-screen="String(config.Game?.FullScreen ?? '0')"
-                :popup-window="Boolean(config.Game?.PopupWindow)"
-                :dx12="Boolean(config.Game?.Dx12)"
-                :monitor="String(config.Game?.Monitor ?? '1')"
-                :advanced-arguments="String(config.Game?.LaunchArgumentAdvance ?? '')"
+                :screen-size="String(config.game_options?.screen_size ?? '1920x1080')"
+                :full-screen="String(config.game_options?.full_screen ?? '0')"
+                :popup-window="Boolean(config.game_options?.popup_window)"
+                :dx12="Boolean(config.game_options?.dx12)"
+                :monitor="String(config.game_options?.monitor ?? '1')"
+                :advanced-arguments="String(config.game_options?.launch_argument_advance ?? '')"
                 :disabled="disabled || !launchArgumentOn"
                 @save-screen-size="saveGameScreenSize"
                 @save-full-screen="saveGameFullScreen"

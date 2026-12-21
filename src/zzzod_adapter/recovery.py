@@ -107,7 +107,7 @@ class ZzzOdRecovery:
                     raise TypeError("账号配置类型错误")
                 user_cfg = created_user
                 await user_cfg.update(
-                    type(user_cfg).model_validate({"Info": {"Name": name}}),
+                    type(user_cfg).model_validate({"info": {"name": name}}),
                     check_visibility=False,
                 )
             else:
@@ -206,7 +206,7 @@ class ZzzOdRecovery:
                     if bound_uid == uid:
                         who = "本账号"
                     else:
-                        who = f"脚本「{str(bound_script.Info.Name or '未知脚本')}」的账号「{str(bound_cfg.info.name or '未知用户')}」"
+                        who = f"脚本「{str(bound_script.info.name or '未知脚本')}」的账号「{str(bound_cfg.info.name or '未知用户')}」"
                     raise ValueError(
                         f"备份含原生实例 {bound_slot:02d}，已被{who}绑定为配置槽，"
                         "恢复会覆盖其内容，已中止"
@@ -288,27 +288,35 @@ class ZzzOdRecovery:
         all_apps = backup_apps
         await user_cfg.update(
             type(user_cfg).model_validate(
-                {"Game": {"GameRegion": str(account.get("game_region") or "cn")}}
+                {
+                    "game_options": {
+                        "game_region": str(account.get("game_region") or "cn")
+                    }
+                }
             ),
             check_visibility=False,
         )
         await user_cfg.update(
             type(user_cfg).model_validate(
-                {"Game": {"GamePath": str(account.get("game_path") or "")}}
-            ),
-            check_visibility=False,
-        )
-        await user_cfg.update(
-            type(user_cfg).model_validate(
-                {"Game": {"GameLanguage": str(account.get("game_language") or "cn")}}
+                {"game_options": {"game_path": str(account.get("game_path") or "")}}
             ),
             check_visibility=False,
         )
         await user_cfg.update(
             type(user_cfg).model_validate(
                 {
-                    "Game": {
-                        "BilibiliAccountName": str(
+                    "game_options": {
+                        "game_language": str(account.get("game_language") or "cn")
+                    }
+                }
+            ),
+            check_visibility=False,
+        )
+        await user_cfg.update(
+            type(user_cfg).model_validate(
+                {
+                    "game_options": {
+                        "bilibili_account_name": str(
                             account.get("bilibili_account_name") or ""
                         )
                     }
@@ -318,19 +326,19 @@ class ZzzOdRecovery:
         )
         await user_cfg.update(
             type(user_cfg).model_validate(
-                {"Info": {"Id": str(account.get("account") or "")}}
+                {"info": {"id": str(account.get("account") or "")}}
             ),
             check_visibility=False,
         )
         await user_cfg.update(
             type(user_cfg).model_validate(
-                {"Info": {"Password": str(account.get("password") or "")}}
+                {"info": {"password": str(account.get("password") or "")}}
             ),
             check_visibility=False,
         )
         await user_cfg.update(
             type(user_cfg).model_validate(
-                {"OneDragon": {"AppList": json.dumps(all_apps, ensure_ascii=False)}}
+                {"one_dragon": {"app_list": json.dumps(all_apps, ensure_ascii=False)}}
             ),
             check_visibility=False,
         )
@@ -434,14 +442,14 @@ class ZzzOdRecovery:
         all_apps = normalize_app_group_entries(read_app_group(source_dir))
 
         field_map = {
-            "GameRegion": "game_region",
-            "GamePath": "game_path",
-            "GameLanguage": "game_language",
-            "Id": "account",
-            "Password": "password",
-            "BilibiliAccountName": "bilibili_account_name",
-            "Platform": "platform",
-            "CustomWinTitle": "custom_win_title",
+            "game_region": "game_region",
+            "game_path": "game_path",
+            "game_language": "game_language",
+            "id": "account",
+            "password": "password",
+            "bilibili_account_name": "bilibili_account_name",
+            "platform": "platform",
+            "custom_win_title": "custom_win_title",
         }
         imported_accounts = 0
         for user_key, native_key in field_map.items():
@@ -451,9 +459,9 @@ class ZzzOdRecovery:
             await user_cfg.update(
                 type(user_cfg).model_validate(
                     {
-                        ("Info" if user_key in ("Id", "Password") else "Game"): {
-                            user_key: value
-                        }
+                        (
+                            "info" if user_key in ("id", "password") else "game_options"
+                        ): {user_key: value}
                     }
                 ),
                 check_visibility=False,
@@ -463,8 +471,8 @@ class ZzzOdRecovery:
             await user_cfg.update(
                 type(user_cfg).model_validate(
                     {
-                        "Game": {
-                            "UseCustomWinTitle": bool(
+                        "game_options": {
+                            "use_custom_win_title": bool(
                                 game_account.get("use_custom_win_title")
                             )
                         }
@@ -476,7 +484,7 @@ class ZzzOdRecovery:
 
         await user_cfg.update(
             type(user_cfg).model_validate(
-                {"OneDragon": {"AppList": json.dumps(all_apps, ensure_ascii=False)}}
+                {"one_dragon": {"app_list": json.dumps(all_apps, ensure_ascii=False)}}
             ),
             check_visibility=False,
         )
@@ -732,7 +740,7 @@ class ZzzOdRecovery:
 
         info_fields = []
         for key, field in (
-            ("name", "Name"),
+            ("name", "name"),
             ("status", "Status"),
             ("base", "Base"),
             ("launcher_mode", "LauncherMode"),

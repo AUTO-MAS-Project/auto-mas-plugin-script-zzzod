@@ -1,5 +1,6 @@
 """Resource acquisition failure is recorded through the leased history session."""
 
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -44,3 +45,52 @@ async def test_group_resource_failure_uses_history_session(monkeypatch):
     assert "resource unavailable" in args[0][0].message
     assert kwargs["user"] is user
     assert kwargs["collect_attachments"] is False
+
+
+@pytest.mark.asyncio
+async def test_batch_resolves_remote_devices_before_grouping(monkeypatch):
+    expander = object.__new__(module.ZzzOdExpander)
+    expander.script_info = SimpleNamespace(_plugin_has_admitted_user=None)
+    expander.script_config = SimpleNamespace(game_options=SimpleNamespace(enabled=True))
+    entries = {
+        key: SimpleNamespace(
+            game=SimpleNamespace(game_id="-", device_id="-", unavailable_reason="")
+        )
+        for key in ("a", "b", "c", "unavailable")
+    }
+
+    @asynccontextmanager
+    async def locked(users):
+        yield tuple((user, entries[user]) for user in users)
+
+    active = set()
+
+    @asynccontextmanager
+    async def mounted(user):
+        assert not active
+        if user == "unavailable":
+            raise module.SessionUnavailable("设备不可用")
+        active.add(user)
+        entries[user].game.game_id = "client"
+        entries[user].game.device_id = "second" if user == "b" else "first"
+        try:
+            yield
+        finally:
+            active.remove(user)
+
+    groups = []
+
+    async def dispatch(participants):
+        assert active == {participants[0][0]}
+        groups.append([user for user, _ in participants])
+
+    monkeypatch.setattr(expander, "_lock_accounts", locked)
+    monkeypatch.setattr(expander, "_run_bound_group", dispatch)
+    expander.account_game_scope = mounted
+    expander.record_user_state = AsyncMock()
+    await expander._run_group(tuple(entries))
+    assert groups == [["a", "c"], ["b"]]
+    assert not active
+    expander.record_user_state.assert_awaited_once_with(
+        "unavailable", status="异常", reason="设备不可用"
+    )

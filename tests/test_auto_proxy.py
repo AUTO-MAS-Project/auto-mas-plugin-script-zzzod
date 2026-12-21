@@ -341,6 +341,8 @@ async def test_worker_persists_result_or_restores_on_cancel(
         await expander.stop()
 
     assert expander.error is None
+    if grouped and not cancel:
+        assert expander.script_info._plugin_has_admitted_user is True
     if fault == "cancel-during-log-publish":
         assert capture_closed.is_set()
     report.assert_awaited_once()
@@ -413,7 +415,7 @@ async def test_worker_persists_result_or_restores_on_cancel(
             else:
                 assert user.status == "跳过"
                 assert user.log_analysis.close_reason is None
-            assert account.Data.ProxyTimes == 0
+            assert account.data.proxy_times == 0
             continue
         incomplete = fault in ("early-cancel", "capture-failed")
         assert user.log_analysis.close_reason == (
@@ -428,7 +430,7 @@ async def test_worker_persists_result_or_restores_on_cancel(
         )
         if cancel:
             assert user.status == "已取消"
-            assert account.Data.ProxyTimes == 0
+            assert account.data.proxy_times == 0
             assert account.info.remained_day == 3
         elif (i == 1 and (fail_second or fault == "group-restore-failed")) or fault in (
             "restore-failed",
@@ -436,15 +438,15 @@ async def test_worker_persists_result_or_restores_on_cancel(
             "fatal-log",
         ):
             assert user.status == "异常"
-            assert account.Data.ProxyTimes == 0
+            assert account.data.proxy_times == 0
             assert account.info.remained_day == 3
-            assert account.Data.LastProxyStatus == "失败"
+            assert account.data.last_proxy_status == "失败"
         else:
             assert user.status == "完成"
-            assert account.Data.ProxyTimes == 1
+            assert account.data.proxy_times == 1
             assert account.info.remained_day == 2
     if not cancel and not failed_count:
-        assert accounts[0].Data.LauncherLastGood == "集成"
+        assert accounts[0].data.launcher_last_good == "集成"
 
 
 @pytest.mark.parametrize("route", ["desktop", "single_lease", "group_lease"])

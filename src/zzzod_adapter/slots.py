@@ -169,7 +169,7 @@ def _owner_alive(
     for script_config in scripts.values():
         if not isinstance(script_config, ZzzOdConfig):
             continue
-        script_root = str(script_config.Info.RootPath or "").strip()
+        script_root = str(script_config.info.root_path or "").strip()
         if not script_root or _utils_config_archive.config_root_key(script_root) != key:
             continue
         if any(str(uid) == owner for uid in script_config.users.keys()):
@@ -345,7 +345,7 @@ def collect_used_slot_idxs(
     for script_config in scripts.values():
         if not isinstance(script_config, ZzzOdConfig):
             continue
-        script_root = str(script_config.Info.RootPath or "").strip()
+        script_root = str(script_config.info.root_path or "").strip()
         if not script_root or _utils_config_archive.config_root_key(script_root) != key:
             continue
         for uid, cfg in script_config.users.items():
@@ -373,10 +373,10 @@ def collect_slot_owners(
     for script_uid, script_config in scripts.items():
         if not isinstance(script_config, ZzzOdConfig):
             continue
-        script_root = str(script_config.Info.RootPath or "").strip()
+        script_root = str(script_config.info.root_path or "").strip()
         if not script_root or _utils_config_archive.config_root_key(script_root) != key:
             continue
-        script_name = str(script_config.Info.Name or "")
+        script_name = str(script_config.info.name or "")
         for uid, cfg in script_config.users.items():
             bound = int(cfg.info.slot_idx or -1)
             if bound <= 0:
@@ -414,9 +414,9 @@ def running_zzzod_scripts(
             continue
         if exclude_script_id and str(script_uid) == str(exclude_script_id):
             continue
-        script_root = str(script_config.Info.RootPath or "").strip()
+        script_root = str(script_config.info.root_path or "").strip()
         if script_root and _utils_config_archive.config_root_key(script_root) == key:
-            running.append(str(script_config.Info.Name or script_uid))
+            running.append(str(script_config.info.name or script_uid))
     return running
 
 

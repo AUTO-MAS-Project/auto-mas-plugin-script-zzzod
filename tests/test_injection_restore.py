@@ -20,14 +20,14 @@ def test_user_field_patch_prefers_bound_game_path(monkeypatch, tmp_path, source)
     bound_path = tmp_path / "bound" / "ZenlessZoneZero.exe"
     user = SimpleNamespace(
         info=SimpleNamespace(id="", password=""),
-        Game=SimpleNamespace(
-            GamePath=legacy_path,
-            GameRegion="",
-            GameLanguage="",
-            BilibiliAccountName="",
-            Platform="",
-            UseCustomWinTitle=False,
-            CustomWinTitle="",
+        game_options=SimpleNamespace(
+            game_path=legacy_path,
+            game_region="",
+            game_language="",
+            bilibili_account_name="",
+            platform="",
+            use_custom_win_title=False,
+            custom_win_title="",
         ),
     )
     if source != "stub":

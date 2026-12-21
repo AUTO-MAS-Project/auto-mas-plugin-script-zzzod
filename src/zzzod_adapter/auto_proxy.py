@@ -262,7 +262,7 @@ def parse_user_app_group(user_config: ZzzOdUserConfig) -> list[dict]:
     """
 
     try:
-        raw = json.loads(str(user_config.OneDragon.AppList or "[]"))
+        raw = json.loads(str(user_config.one_dragon.app_list or "[]"))
     except json.JSONDecodeError as e:
         raise ValueError("一条龙任务编排数据异常, 请重新编辑任务配置") from e
     if not isinstance(raw, list):
@@ -459,7 +459,9 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         self.base = read_config_base(self.cur_user_config)
         # 账号切换方式（托管级下拉，仅注入模式生效）：
         # 多实例切换=多账号注入多实例槽一轮跑；单实例切换=逐账号独立会话
-        self.account_switch = str(self.script_config.Game.AccountSwitch or "单实例切换")
+        self.account_switch = str(
+            self.script_config.game_options.account_switch or "单实例切换"
+        )
         self.cur_user_log: LogRecord | None = None
         self.launcher_process_manager: ProcessManager | None = None
         # 「启用游戏配置 + 任务前启动游戏」时由 MAS 拉起游戏本体的进程管理器
@@ -579,7 +581,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         「异常」剔除，告警写入调度台。
         """
 
-        limit = int(self.script_config.Run.ProxyTimesLimit)
+        limit = int(self.script_config.run.proxy_times_limit)
         candidates: list[tuple[TaskUserItem, ZzzOdUserConfig, list[dict]]] = []
         for user_item in self._task_users:
             uid = uuid.UUID(user_item.user_id)
@@ -594,7 +596,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             if cfg.info.remained_day == 0:
                 await user_item.set_state(status="跳过")
                 continue
-            if limit != 0 and cfg.Data.ProxyTimes >= limit:
+            if limit != 0 and cfg.data.proxy_times >= limit:
                 await user_item.set_state(status="跳过")
                 continue
             try:
@@ -758,15 +760,15 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         now = datetime.now(tz=UTC4)
         for user_run in self._task_users:
             cfg = self._account_configs[uuid.UUID(user_run.info.user_id)]
-            if cfg.Data.LastProxyDate.date() != now.date():
-                cfg.Data.LastProxyDate = now
-                cfg.Data.ProxyTimes = 0
+            if cfg.data.last_proxy_date.date() != now.date():
+                cfg.data.last_proxy_date = now
+                cfg.data.proxy_times = 0
                 await cfg.commit()
 
     async def _check_run(self) -> str:
         # 跨日重置：必须在 ProxyTimesLimit 上限比较之前完成（对齐 ok-nte，
         # 避免 check 入口拿过期 ProxyTimes 误判为超限、永久跳过）
-        root = self.script_config.Info.RootPath
+        root = self.script_config.info.root_path
         if root is None or not root.is_dir():
             return "请设置绝区零一条龙安装目录"
         try:
@@ -806,9 +808,9 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 except ValueError as e:
                     return str(e)
                 if (
-                    self.script_config.Run.ProxyTimesLimit != 0
-                    and self.cur_user_config.Data.ProxyTimes
-                    >= self.script_config.Run.ProxyTimesLimit
+                    self.script_config.run.proxy_times_limit != 0
+                    and self.cur_user_config.data.proxy_times
+                    >= self.script_config.run.proxy_times_limit
                 ):
                     await self.cur_user_item.set_state(status="跳过")
                     return "今日代理次数已达上限, 跳过该账号"
@@ -834,7 +836,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         return "Pass"
 
     async def check(self) -> str | None:
-        root = self.script_config.Info.RootPath
+        root = self.script_config.info.root_path
         if root is None or not root.is_dir():
             return "请设置绝区零一条龙安装目录"
         self._installation.enter_context(script_install.installation_access(root))
@@ -851,10 +853,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if self._skip_reason:
             return
         if (
-            self.script_config.Game.Enabled
+            self.script_config.game_options.enabled
             and (
-                self.script_config.Game.LaunchBeforeTask
-                or self.script_config.Game.CloseOnFinish
+                self.script_config.game_options.launch_before_task
+                or self.script_config.game_options.close_on_finish
             )
             and self.device is None
         ):
@@ -865,8 +867,8 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         # 「启用游戏配置 + 任务前启动游戏」时由 MAS 拉起游戏本体（对齐 ok-nte）
         self.game_process_manager = (
             ClientProcess(device=self.device)
-            if self.script_config.Game.Enabled
-            and self.script_config.Game.LaunchBeforeTask
+            if self.script_config.game_options.enabled
+            and self.script_config.game_options.launch_before_task
             else None
         )
         game_path = str(client_executable_path(self.cur_user_config) or "").strip()
@@ -874,7 +876,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         self.wait_event = asyncio.Event()
 
         self.user_start_time = datetime.now()
-        script_root_path = self.script_config.Info.RootPath
+        script_root_path = self.script_config.info.root_path
         if script_root_path is None:
             raise ValueError("RootPath未配置，请检查路径设置")
         self.script_root_path = script_root_path
@@ -923,7 +925,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if self._skip_reason:
             return
         self._run_started = True
-        timeout = asyncio.timeout(self.script_config.Run.HardTimeLimit * 60)
+        timeout = asyncio.timeout(self.script_config.run.hard_time_limit * 60)
         try:
             async with timeout:
                 await self._run_attempts()
@@ -931,7 +933,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             if not timeout.expired():
                 raise
             raise TimeoutError(
-                f"运行超过 {self.script_config.Run.HardTimeLimit} 分钟，已终止"
+                f"运行超过 {self.script_config.run.hard_time_limit} 分钟，已终止"
             ) from None
 
     async def _run_attempts(self) -> None:
@@ -941,7 +943,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         # 任务前脚本每账号一次，先于全部重试；后置脚本由收尾阶段成对执行
         await self.run_user_scripts_before()
 
-        run_limit = int(self.script_config.Run.RunTimesLimit)
+        run_limit = int(self.script_config.run.run_times_limit)
         # 注入现场（注入模式）：绑定槽备份 → 由账号配置字段生成 YAML 写入槽 →
         # 临时切 instance_run。注入只做一次——重试不清运行记录，
         # 让 zzz-od 按记录跳过已完成任务。
@@ -992,7 +994,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if self.base == CONFIG_BASE_NATIVE:
             after_done = read_native_after_done(self.script_root_path)
         else:
-            after_done = str(self.cur_user_config.OneDragon.AfterDone or "关闭游戏")
+            after_done = str(self.cur_user_config.one_dragon.after_done or "关闭游戏")
         if after_done == "关闭游戏":
             launcher_args.append("--close-game")
         self._shutdown_after_success = after_done == "关机"
@@ -1006,7 +1008,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         self.launcher_exe_path, self._launcher_label = resolve_launcher(
             self.script_root_path,
             self._launcher_mode,
-            str(self.cur_user_config.Data.LauncherLastGood or ""),
+            str(self.cur_user_config.data.launcher_last_good or ""),
         )
 
         for i in range(run_limit):
@@ -1109,10 +1111,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 # （原生来源跳过场景的可读说明已由判定器写入 script_info.log）
                 if self._launcher_label is not None and self._launcher_mode == "自动":
                     # 自动模式：把本次成功使用的启动器记忆为下次优先项
-                    self.cur_user_config.Data.LauncherLastGood = (
-                        type(self.cur_user_config.Data)
-                        .model_validate({"LauncherLastGood": self._launcher_label})
-                        .LauncherLastGood
+                    self.cur_user_config.data.launcher_last_good = (
+                        type(self.cur_user_config.data)
+                        .model_validate({"launcher_last_good": self._launcher_label})
+                        .launcher_last_good
                     )
                     await self.cur_user_config.commit()
                 await self.script_info.set_log(
@@ -1598,12 +1600,12 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         """代理成功的数据写回三步（单实例与多实例路径共用）：
         首次代理扣剩余天数 → 累计次数 → 落「成功」状态。"""
 
-        if cfg.Data.ProxyTimes == 0 and cfg.info.remained_day != -1:
+        if cfg.data.proxy_times == 0 and cfg.info.remained_day != -1:
             cfg.info.remained_day = cfg.info.remained_day - 1
             await cfg.commit()
-        cfg.Data.ProxyTimes = cfg.Data.ProxyTimes + 1
+        cfg.data.proxy_times = cfg.data.proxy_times + 1
         await cfg.commit()
-        cfg.Data.LastProxyStatus = "成功"
+        cfg.data.last_proxy_status = "成功"
         await cfg.commit()
 
     async def _persist_multi_user_result(
@@ -1613,7 +1615,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if count_success:
             await self._apply_proxy_success(cfg)
         if user.status == "异常":
-            cfg.Data.LastProxyStatus = "失败"
+            cfg.data.last_proxy_status = "失败"
             await cfg.commit()
 
     async def _push_dispatch_log(self, line: str) -> None:
@@ -1748,7 +1750,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 # 终态成败由 main_task 的运行记录 diff 统一判定
                 need_stop = True
             elif self.is_log_stalled(
-                latest_time, minutes=self.script_config.Run.RunTimeLimit
+                latest_time, minutes=self.script_config.run.run_time_limit
             ):
                 log_status = "ZZZ-OD 运行超时"
                 user_item_status = "异常"
@@ -1791,7 +1793,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             and self._replay.started
             and not self.run_complete
             and not self.cancelled
-            and self.script_config.Run.failure_replay_enabled,
+            and self.script_config.run.failure_replay_enabled,
             owner=self._replay_owner(),
         )
 
@@ -1958,7 +1960,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             await self.cur_user_item.set_state(status="完成")
             logger.success(f"账号 {self.cur_user_uid} 的 ZZZ-OD 自动代理任务已完成")
         elif not self.cancelled and self.cur_user_item.status != "跳过":
-            self.cur_user_config.Data.LastProxyStatus = "失败"
+            self.cur_user_config.data.last_proxy_status = "失败"
             await self.cur_user_config.commit()
             if self.cur_user_item.status != "完成":
                 await self.cur_user_item.set_state(status="异常")
@@ -2024,7 +2026,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
     def _mas_should_close_game(self) -> bool:
         """收尾/中止时由 MAS 结束游戏（任务结束后关闭游戏=是）。"""
 
-        return bool(self.script_config.Game.CloseOnFinish)
+        return bool(self.script_config.game_options.close_on_finish)
 
     async def _mas_launch_game_before_task(self) -> None:
         """MAS 接管启动游戏本体（启用游戏配置 + 任务前启动游戏时调用）。
@@ -2049,11 +2051,11 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         point(self, "start_game")
         await self.game_process_manager.open_process(
             self.game_exe_path,
-            *split_args(self.script_config.Game.Arguments),
+            *split_args(self.script_config.game_options.arguments),
             breakaway=True,
             owned=False,
         )
-        wait_time = max(int(self.script_config.Game.WaitTime or 0), 0)
+        wait_time = max(int(self.script_config.game_options.wait_time or 0), 0)
         await self._push_dispatch_log(
             f"等待游戏窗口就绪（最多 {wait_time or 60} 秒）..."
         )
@@ -2063,7 +2065,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
     async def _note_launch_arguments_skipped(self) -> None:
         """游戏已在运行时不会重复启动，配了启动参数的用户要知道这轮没生效。"""
 
-        arguments = str(self.script_config.Game.Arguments or "").strip()
+        arguments = str(self.script_config.game_options.arguments or "").strip()
         if arguments:
             message = f"检测到游戏已在运行，本轮不会应用启动参数（{arguments}）"
             logger.info(message)

@@ -74,7 +74,7 @@ class ZzzOdContext:
            （读写路径自身会按需初始化；完整初始化校验用 validate_root）。
         """
 
-        raw = str(script_config.Info.RootPath or "").strip()
+        raw = str(script_config.info.root_path or "").strip()
         if not raw:
             raise ValueError("请先在脚本设置中配置绝区零一条龙安装目录")
         root = Path(raw).expanduser()
@@ -113,7 +113,7 @@ class ZzzOdContext:
         key = _utils_config_archive.config_root_key(root)
         for script in self.scripts.values():
             if isinstance(script, ZzzOdConfig):
-                path = str(script.Info.RootPath or "").strip()
+                path = str(script.info.root_path or "").strip()
                 if path and _utils_config_archive.config_root_key(path) == key:
                     yield script
 
@@ -167,13 +167,13 @@ class ZzzOdContext:
                 continue
             if exclude_same_script and str(script_uid) == script_id:
                 continue
-            script_root = str(script_config.Info.RootPath or "").strip()
+            script_root = str(script_config.info.root_path or "").strip()
             if (
                 not script_root
                 or _utils_config_archive.config_root_key(script_root) != key
             ):
                 continue
-            script_name = str(script_config.Info.Name or "未知脚本")
+            script_name = str(script_config.info.name or "未知脚本")
             for other_uid, cfg in script_config.users.items():
                 if other_uid == user_uid:
                     continue

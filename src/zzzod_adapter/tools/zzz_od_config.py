@@ -588,23 +588,23 @@ def user_field_patch(user_config) -> dict[str, Any]:
         except AttributeError:
             # Light config objects may lack the host binding or parent fields.
             pass
-    game_path = bound_path or str(user_config.Game.GamePath or "").strip()
+    game_path = bound_path or str(user_config.game_options.game_path or "").strip()
     if game_path:
         patch["game_path"] = game_path
     for yaml_key, section, field in (
-        ("game_region", "Game", "GameRegion"),
-        ("game_language", "Game", "GameLanguage"),
+        ("game_region", "game_options", "game_region"),
+        ("game_language", "game_options", "game_language"),
         ("account", "info", "id"),
         ("password", "info", "password"),
-        ("bilibili_account_name", "Game", "BilibiliAccountName"),
-        ("platform", "Game", "Platform"),
+        ("bilibili_account_name", "game_options", "bilibili_account_name"),
+        ("platform", "game_options", "platform"),
     ):
         value = str(getattr(getattr(user_config, section), field) or "").strip()
         if value:
             patch[yaml_key] = value
     # 布尔字段原样写入（YAML 布尔而非字符串）：MAS 字段是事实源，False 也下发
-    patch["use_custom_win_title"] = bool(user_config.Game.UseCustomWinTitle)
-    title = str(user_config.Game.CustomWinTitle or "").strip()
+    patch["use_custom_win_title"] = bool(user_config.game_options.use_custom_win_title)
+    title = str(user_config.game_options.custom_win_title or "").strip()
     if title:
         patch["custom_win_title"] = title
     return patch
@@ -625,12 +625,12 @@ DEFAULT_GAME_LAUNCH_ARGS: dict[str, Any] = {
 # Dx12 不是 game.yml 字段（上游无独立键），由 launch_args_patch 合并进
 # launch_argument_advance，见 :func:`split_dx12_argument` / :func:`merge_dx12_argument`
 LAUNCH_ARGS_FIELDS: tuple[tuple[str, str, str], ...] = (
-    ("launch_argument", "Game", "LaunchArgument"),
-    ("screen_size", "Game", "ScreenSize"),
-    ("full_screen", "Game", "FullScreen"),
-    ("popup_window", "Game", "PopupWindow"),
-    ("monitor", "Game", "Monitor"),
-    ("launch_argument_advance", "Game", "LaunchArgumentAdvance"),
+    ("launch_argument", "game_options", "launch_argument"),
+    ("screen_size", "game_options", "screen_size"),
+    ("full_screen", "game_options", "full_screen"),
+    ("popup_window", "game_options", "popup_window"),
+    ("monitor", "game_options", "monitor"),
+    ("launch_argument_advance", "game_options", "launch_argument_advance"),
 )
 
 # DX12 启动参数（上游 open_game 原样拼进命令行，无独立配置键）
@@ -691,7 +691,7 @@ def launch_args_patch(user_config) -> dict[str, Any]:
         else:
             patch[yaml_key] = str(value or "").strip()
     patch["launch_argument_advance"] = merge_dx12_argument(
-        str(patch["launch_argument_advance"]), bool(user_config.Game.Dx12)
+        str(patch["launch_argument_advance"]), bool(user_config.game_options.dx12)
     )
     return patch
 

@@ -559,7 +559,7 @@ def materialize_user_fields(slot_dir: Path, user_config) -> None:
 
     write_game_account(slot_dir, user_field_patch(user_config))
     write_game(slot_dir, launch_args_patch(user_config))
-    materialize_user_applist(slot_dir, user_config.OneDragon.AppList)
+    materialize_user_applist(slot_dir, user_config.one_dragon.app_list)
 
 
 def archive_mas_config_backup(

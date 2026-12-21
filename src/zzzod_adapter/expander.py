@@ -8,6 +8,7 @@ from uuid import UUID
 
 from auto_mas_core import TaskMode, UserExpander
 from auto_mas_core.devices.task import acquire_configured_device
+from auto_mas_core.execution_session import SessionUnavailable
 from auto_mas_core.host.core import GameManager
 from auto_mas_core.host.models_notification_report import TaskResultReport
 from auto_mas_core.host.models_schema import HistoryWrite
@@ -131,7 +132,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 self._remember_report_mode(user, config)
                 defer_shutdown = (
                     self._shutdowns.append
-                    if self.script_config.Game.AccountSwitch == "多实例切换"
+                    if self.script_config.game_options.account_switch == "多实例切换"
                     else None
                 )
                 return ZzzOdAutoProxyWorker(
@@ -143,7 +144,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
         if (
             self.task_info.mode != TaskMode.AUTO_PROXY
-            or self.script_config.Game.AccountSwitch != "多实例切换"
+            or self.script_config.game_options.account_switch != "多实例切换"
         ):
             await self._dispatch_individual_users(users)
             return
@@ -230,24 +231,57 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
             self.script_config.game if entry.game.game_id == "@parent" else entry.game
         )
 
+    @asynccontextmanager
+    async def _batch_game_scope(self, user, entry):
+        if (
+            self.account_game_scope is not None
+            and self.script_config.game_options.enabled
+            and entry.game.game_id != "@parent"
+        ):
+            async with self.account_game_scope(user):
+                yield
+        else:
+            yield
+
     async def _run_group(self, users: tuple[TaskUserItem, ...]) -> None:
         async with self._lock_accounts(users) as locked:
-            # 每个设备独立完成一轮上游运行，显式继承和独立订阅分开处理。
+            self.report_account_admission(bool(locked))
             groups = {}
+            # 分身拿到的独立绑定可能尚未挂载。先逐号解析目标，避免跨设备持票等待。
             for user, entry in locked:
-                binding = self._binding(entry)
-                reason = entry.game.unavailable_reason or binding.unavailable_reason
+                try:
+                    async with self._batch_game_scope(user, entry):
+                        binding = self._binding(entry)
+                        reason = (
+                            entry.game.unavailable_reason or binding.unavailable_reason
+                        )
+                        target = (
+                            entry.game.game_id == "@parent",
+                            binding.game_id,
+                            binding.device_id,
+                        )
+                except SessionUnavailable as error:
+                    # 设备申请失败由宿主写入历史，不再用失效租约补记。
+                    await self.record_user_state(user, status="异常", reason=str(error))
+                    continue
                 if reason:
                     await self.record_user_state(user, status="异常", reason=reason)
                 else:
-                    target = (
-                        entry.game.game_id == "@parent",
-                        binding.game_id,
-                        binding.device_id,
-                    )
                     groups.setdefault(target, []).append((user, entry))
             for participants in groups.values():
-                await self._run_bound_group(participants)
+                lead, config = participants[0]
+                async with AsyncExitStack() as scope:
+                    try:
+                        await scope.enter_async_context(
+                            self._batch_game_scope(lead, config)
+                        )
+                    except SessionUnavailable as error:
+                        for user, _ in participants:
+                            await self.record_user_state(
+                                user, status="异常", reason=str(error)
+                            )
+                        continue
+                    await self._run_bound_group(participants)
 
     async def _run_bound_group(
         self,

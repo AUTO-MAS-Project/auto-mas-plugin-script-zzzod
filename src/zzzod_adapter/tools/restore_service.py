@@ -53,7 +53,7 @@ def _mas_user(ctx: _utils_config_restore.RestoreContext):
 def _script_root(ctx: _utils_config_restore.RestoreContext) -> Path | None:
     """一条龙安装根目录（原始路径，不校验哨兵）；未配置返回 ``None``。"""
 
-    raw = str(ctx.script_config.Info.RootPath or "").strip()
+    raw = str(ctx.script_config.info.root_path or "").strip()
     return Path(raw) if raw else None
 
 

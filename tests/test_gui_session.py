@@ -18,6 +18,11 @@ from zzzod_adapter.tools import (
     read_app_group,
     write_app_group,
 )
+from zzzod_adapter.tools.zzz_od_config import (
+    write_after_done,
+    write_game,
+    write_game_account,
+)
 
 
 @pytest.mark.parametrize(
@@ -68,7 +73,7 @@ async def test_gui_session_restores_registry_and_view_skips_readback(
     )
     await script.users.commit()
     user_config = script.users[uid]
-    initial_apps = user_config.OneDragon.AppList
+    initial_apps = user_config.one_dragon.app_list
     monkeypatch.setattr(gui_session, "Config", SimpleNamespace(ScriptConfig=scripts))
 
     task = TaskItem.build(payload={"info": {"mode": mode}})
@@ -99,6 +104,9 @@ async def test_gui_session_restores_registry_and_view_skips_readback(
         if not native:
             shown.extend(read_app_group(slot_dir))
             write_app_group(slot_dir, new_apps)
+            write_game_account(slot_dir, {"game_region": "eu", "game_language": "en"})
+            write_game(slot_dir, {"screen_size": "2560x1440"})
+            write_after_done(root, "无")
         started.set()
 
     monkeypatch.setattr(
@@ -120,14 +128,18 @@ async def test_gui_session_restores_registry_and_view_skips_readback(
             assert find_active_instance(root) is None
         else:
             assert registry.read_bytes() == baseline
-        assert user_config.OneDragon.AppList == initial_apps
+        assert user_config.one_dragon.app_list == initial_apps
         assert read_app_group(slot_dir) == slot_apps
         return
 
     assert registry.read_bytes() == baseline
     if mode == TaskMode.SCRIPT_VIEW:
         assert shown == slot_apps
-        assert json.loads(user_config.OneDragon.AppList) == old_apps
+        assert json.loads(user_config.one_dragon.app_list) == old_apps
     else:
+        assert user_config.game_options.game_region == "eu"
+        assert user_config.game_options.game_language == "en"
+        assert user_config.game_options.screen_size == "2560x1440"
+        assert user_config.one_dragon.after_done == "无"
         assert shown == old_apps
-        assert json.loads(user_config.OneDragon.AppList) == new_apps
+        assert json.loads(user_config.one_dragon.app_list) == new_apps
