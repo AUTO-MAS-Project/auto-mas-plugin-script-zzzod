@@ -87,25 +87,25 @@ async def test_activate_legacy_accounts(monkeypatch, credentials):
     user = config.users[uid]
     assert user.info.name == "Old account"
     assert not user.info.enabled
-    assert user.Info.Base == "native"
-    assert not user.Info.IfQuickConfig
-    assert user.Info.SlotIdx == 1001
+    assert user.info.mode == "native"
+    assert not user.info.if_quick_config
+    assert user.info.slot_idx == 1001
     assert user.Data.ProxyTimes == 7
     assert user.Data.LauncherLastGood == "集成"
-    assert user.Notify.PushLogMode == "逐条"
+    assert user.notify.push_log_mode == "逐条"
     assert "UserData" in payload
 
     persisted = await config.to_dict()
     assert "UserData" not in persisted
     if credentials is not None:
-        saved = persisted["users"]["data"][str(uid)]["Info"]
-        assert saved["Id"].startswith("DPAPI:")
-        assert saved["Password"] == cipher
+        saved = persisted["users"]["data"][str(uid)]["info"]
+        assert saved["id"].startswith("DPAPI:")
+        assert saved["password"] == cipher
     reloaded = ZzzOdConfig.build(payload=persisted)
     await reloaded.activate()
     assert reloaded.execution_session.target == "child_session"
-    assert reloaded.users[uid].Info.SlotIdx == 1001
-    assert reloaded.users[uid].Notify.PushLogMode == "逐条"
+    assert reloaded.users[uid].info.slot_idx == 1001
+    assert reloaded.users[uid].notify.push_log_mode == "逐条"
     if credentials is not None:
-        assert reloaded.users[uid].Info.Id == login
-        assert reloaded.users[uid].Info.Password == password
+        assert reloaded.users[uid].info.id == login
+        assert reloaded.users[uid].info.password == password

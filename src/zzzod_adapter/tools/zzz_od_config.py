@@ -272,7 +272,7 @@ MAS_SLOT_BASE = 1001
 """
 
 MAS_SLOT_MAX = 9999
-"""MAS 账号槽的槽号上限（与账号配置 ``Info.SlotIdx`` 的 ``RangeValidator`` 一致）。
+"""MAS 账号槽的槽号上限（与账号配置 ``info.slot_idx`` 的 ``RangeValidator`` 一致）。
 
 越过上限的号会与绑定号校验范围脱节：``SlotIdx`` 被静默夹到上限、槽目录名却是
 原值，读写错位。回收池恢复的 ``targetSlot`` 同样受此约束。
@@ -298,7 +298,7 @@ def find_free_instance_idx(
     用）；MAS 账号槽传 :data:`MAS_SLOT_BASE`，退到高位段避开一条龙的找号范围。
 
     ``limit`` 给出上限时，超出即报错而不是返回越界号：MAS 槽号要写进
-    ``Info.SlotIdx``，越过 :data:`MAS_SLOT_MAX` 会被 ``RangeValidator`` 静默
+    ``info.slot_idx``，越过 :data:`MAS_SLOT_MAX` 会被 ``RangeValidator`` 静默
     夹到上限，槽目录名与绑定号错位。原生实例不传（一条龙自身对 idx 无上限）。
 
     Raises:
@@ -594,8 +594,8 @@ def user_field_patch(user_config) -> dict[str, Any]:
     for yaml_key, section, field in (
         ("game_region", "Game", "GameRegion"),
         ("game_language", "Game", "GameLanguage"),
-        ("account", "Info", "Id"),
-        ("password", "Info", "Password"),
+        ("account", "info", "id"),
+        ("password", "info", "password"),
         ("bilibili_account_name", "Game", "BilibiliAccountName"),
         ("platform", "Game", "Platform"),
     ):

@@ -141,7 +141,7 @@ class ZzzOdContext:
         """判定目标实例槽当前被谁占用（返回可读描述；空闲/仅本账号时 None）。
 
         占用者可能是：指向同一份安装的其他 ZzzOd 脚本/同托管其他账号（按
-        ``Info.SlotIdx`` 绑定）或一条龙原生实例（按原生注册表）。绑定只算
+        ``info.slot_idx`` 绑定）或一条龙原生实例（按原生注册表）。绑定只算
         指向本安装的脚本——槽目录按安装目录隔离，别的安装的同号槽互不相干。
         注册表源走原生原件（合成视图在盘时读 sidecar），与备份口径一致。
         仅本账号绑定或槽目录虽在但无人认领（孤儿槽）视为空闲——孤儿槽可被
@@ -177,8 +177,8 @@ class ZzzOdContext:
             for other_uid, cfg in script_config.users.items():
                 if other_uid == user_uid:
                     continue
-                if int(cfg.Info.SlotIdx or -1) == slot:
-                    user_name = str(cfg.Info.Name or "未知用户")
+                if int(cfg.info.slot_idx or -1) == slot:
+                    user_name = str(cfg.info.name or "未知用户")
                     return f"脚本「{script_name}」的账号「{user_name}」"
 
         # 2) 一条龙原生实例（按原生注册表）

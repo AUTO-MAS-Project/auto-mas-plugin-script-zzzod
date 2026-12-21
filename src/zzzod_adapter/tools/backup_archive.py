@@ -74,14 +74,14 @@ MAS_USER_INFO_FILE = "mas_user_info.yml"
 """归档在 MAS 槽备份目录内的信息字段快照：基本信息卡中槽文件之外的字段。"""
 
 # 基本信息卡中随槽备份一并归档的 UserData 信息字段（槽目录只覆盖账号/任务编排）
-_MAS_INFO_FIELDS: tuple[str, ...] = (
-    "Name",
-    "Status",
-    "Base",
-    "LauncherMode",
-    "RemainedDay",
-    "Notes",
-)
+_MAS_INFO_FIELDS = {
+    "Name": "name",
+    "Status": "enabled",
+    "Base": "mode",
+    "LauncherMode": "launcher_mode",
+    "RemainedDay": "remained_day",
+    "Notes": "notes",
+}
 
 
 def collect_mas_user_info(user_config) -> dict:
@@ -95,13 +95,13 @@ def collect_mas_user_info(user_config) -> dict:
     info: dict = {}
     for field in _MAS_INFO_FIELDS:
         try:
-            value = getattr(user_config.Info, field)
+            value = getattr(user_config.info, _MAS_INFO_FIELDS[field])
         except Exception:
             value = None
         if value is not None:
             info[field] = value
     try:
-        value = user_config.Notify.PushLogMode
+        value = user_config.notify.push_log_mode
     except Exception:
         value = None
     if value is not None:

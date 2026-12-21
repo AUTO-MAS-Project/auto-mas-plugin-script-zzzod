@@ -126,9 +126,9 @@ class ZzzOdRemoval:
         root = self._root(entry)
         slots: dict[int, _Slot] = {}
         for user in entry.users.values():
-            number = int(user.Info.SlotIdx or -1)
+            number = int(user.info.slot_idx or -1)
             if number > 0:
-                slots.setdefault(number, _Slot(number, str(user.Info.Name or "")))
+                slots.setdefault(number, _Slot(number, str(user.info.name or "")))
 
         # 宿主会独立移走整个托管目录。先复制恢复历史，失败回退时只删除副本。
         history = backup_root(str(uid)) / "mas"
@@ -164,11 +164,11 @@ class ZzzOdRemoval:
             entry, ZzzOdUserConfig
         ):
             return
-        number = int(entry.Info.SlotIdx or -1)
+        number = int(entry.info.slot_idx or -1)
         if number <= 0:
             return
         root = self._root(script)
-        slot = _Slot(number, str(entry.Info.Name or ""))
+        slot = _Slot(number, str(entry.info.name or ""))
         self._stage(collection.uid, uid, _Removal(str(script.uid), uid, root, (slot,)))
 
     def _stage(self, collection_id: UUID, uid: UUID, removal: _Removal) -> None:

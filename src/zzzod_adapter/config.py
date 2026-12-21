@@ -23,7 +23,9 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from auto_mas_core import (
+    Plugin,
     ScriptEntry,
+    TagItem,
     UserEntry,
     ui_visibility,
 )
@@ -39,13 +41,16 @@ from auto_mas_core.host.config import (
     ui,
     virtual_field,
 )
-from auto_mas_core.host.config_types import CliArgumentString, FilePath, FolderPath
+from auto_mas_core.host.config_types import (
+    CliArgumentString,
+    FilePath,
+    FolderPath,
+    WindowsNameString,
+)
 from auto_mas_core.host.models_config_queue import Webhook
 from auto_mas_core.host.models_config_shared import (
-    AccountNameFields,
     AccountRunFields,
     AccountRunStatusFields,
-    AccountScriptHookFields,
     none_as,
 )
 from auto_mas_core.host.utils import constants as _utils_constants
@@ -88,10 +93,6 @@ class ZzzOdUserConfig(UserEntry):
     与 one_dragon/_group.yml 注入当前活跃实例槽、结束恢复原状（MAS 不留
     痕迹）。原生（native）来源不使用字段配置，直接以 zzz-od 原生配置运行。
     """
-
-    @ui_visibility("action.edit_native")
-    def _edit_native_visibility(self) -> UiVisibility:
-        return self.native_config_visibility()
 
     class DataFields(AccountRunFields, AccountRunStatusFields):
         LauncherLastGood: Annotated[
@@ -172,20 +173,76 @@ class ZzzOdUserConfig(UserEntry):
 
     Game: GameFields = Field(default_factory=GameFields)
 
-    class InfoFields(AccountNameFields, AccountScriptHookFields):
-        Id: Annotated[str, legacy(group="Game", name="Account"), encrypted()] = Field(
+    @model_validator(mode="before")
+    @classmethod
+    def _prepare_input(cls, value):
+        """旧版同时保存了基类默认值和专项设置，读取专项实际使用的值。"""
+        if isinstance(value, dict) and ("Info" in value or "Notify" in value):
+            value = dict(value)
+            if isinstance(value.get("Info"), dict) and isinstance(
+                value.get("info"), dict
+            ):
+                metadata = dict(value["info"])
+                for old, current in (
+                    ("Base", "mode"),
+                    ("Mode", "mode"),
+                    ("IfQuickConfig", "if_quick_config"),
+                ):
+                    if old in value["Info"]:
+                        metadata.pop(current, None)
+                value["info"] = metadata
+            if "Notify" in value:
+                value.pop("notify", None)
+        return super()._prepare_input(value)
+
+    class InfoFields(UserEntry.Info):
+        proxy_status: Virtual[str] = None
+        name: Annotated[WindowsNameString, legacy(group="Info", name="Name")] = Field(
+            default_factory=lambda: "新账号", description="账号名称"
+        )
+        notes: Annotated[
+            str, legacy(group="Info", name="Notes"), ui(widget="textarea")
+        ] = Field(default_factory=lambda: "无", description="备注")
+        remained_day: Annotated[
+            int,
+            Field(ge=-1, le=9999),
+            none_as(-1),
+            legacy(group="Info", name="RemainedDay"),
+        ] = Field(default_factory=lambda: -1, description="剩余天数")
+        enabled: Annotated[bool, legacy(group="Info", name="Status")] = Field(
+            default_factory=lambda: True, description="是否启用"
+        )
+        if_script_after_task: Annotated[
+            bool, legacy(group="Info", name="IfScriptAfterTask")
+        ] = Field(default_factory=lambda: False, description="是否在任务后执行脚本")
+        if_script_before_task: Annotated[
+            bool, legacy(group="Info", name="IfScriptBeforeTask")
+        ] = Field(default_factory=lambda: False, description="是否在任务前执行脚本")
+        script_after_task: Annotated[
+            FilePath, legacy(group="Info", name="ScriptAfterTask")
+        ] = Field(default_factory=lambda: None, description="任务后脚本路径")
+        script_before_task: Annotated[
+            FilePath, legacy(group="Info", name="ScriptBeforeTask")
+        ] = Field(default_factory=lambda: None, description="任务前脚本路径")
+        id: Annotated[
+            str,
+            legacy(group="Game", name="Account"),
+            encrypted(),
+            legacy(group="Info", name="Id"),
+        ] = Field(
             default_factory=lambda: "",
             description="登录账号（手机号/邮箱；留空沿用 zzz-od 已保存的登录态）",
         )
-
-        Password: Annotated[str, legacy(group="Game", name="Password"), encrypted()] = (
-            Field(
-                default_factory=lambda: "",
-                description="登录密码（DPAPI 加密落盘，注入/回读写 game_account.yml 时经 get/set 自动加解密）",
-            )
+        password: Annotated[
+            str,
+            legacy(group="Game", name="Password"),
+            encrypted(),
+            legacy(group="Info", name="Password"),
+        ] = Field(
+            default_factory=lambda: "",
+            description="登录密码（DPAPI 加密落盘，注入/回读写 game_account.yml 时经 get/set 自动加解密）",
         )
-
-        Base: Annotated[
+        mode: Annotated[
             Literal["shared", "independent", "native"],
             legacy(
                 group="Info",
@@ -193,61 +250,53 @@ class ZzzOdUserConfig(UserEntry):
                 convert=_utils_constants.normalize_base_source,
             ),
             ui(options=["independent", "native"]),
+            legacy(group="Info", name="Base"),
         ] = Field(
             default_factory=lambda: "independent",
             description="base 来源（shared=共享/independent=独立/native=原生）",
         )
-
-        IfQuickConfig: Annotated[bool, ui(visibility=UiVisibility.HIDE)] = Field(
+        if_quick_config: Annotated[
+            bool,
+            ui(visibility=UiVisibility.HIDE),
+            legacy(group="Info", name="IfQuickConfig"),
+        ] = Field(
             default_factory=lambda: True,
             description="是否启用覆写常规配置（已封锁，仅保留字段兼容存量数据：原生来源在 load/update 归一为关，共享/独立来源不消费本开关）",
         )
-
-        LauncherMode: Literal["自动", "原始", "集成"] = Field(
+        launcher_mode: Annotated[
+            Literal["自动", "原始", "集成"], legacy(group="Info", name="LauncherMode")
+        ] = Field(
             default_factory=lambda: "自动",
             description="一条龙启动器选择（原生/独立两态通用）： 自动 = 优先用「上次成功」的启动器，启动失败自动换另一个重试并记住下一次 成功的那个；原始/集成 = 固定用对应启动器（对应 exe 未安装时回退可用项）",
         )
-
-        SlotIdx: Annotated[
-            int, Field(ge=-1, le=9999), ui(visibility=UiVisibility.HIDE)
+        slot_idx: Annotated[
+            int,
+            Field(ge=-1, le=9999),
+            ui(visibility=UiVisibility.HIDE),
+            legacy(group="Info", name="SlotIdx"),
         ] = Field(
             default_factory=lambda: -1,
             description="绑定的 zzz-od 实例槽下标（运行/配置会话内临时合成视图写回原生配置，非持久注册）：-1=未分配，首次运行或 「在一条龙内配置」时自动分配空闲 idx 并锁定该槽至会话结束， 此后配置会话与运行时注入都固定使用该槽。新槽从 MAS_SLOT_BASE（1001）起， 退到一条龙「升序找最小空号」够不到的高位段（上限 9999 与之一致放宽）",
         )
 
-    Info: InfoFields = Field(default_factory=InfoFields)
+    info: InfoFields = Field(default_factory=InfoFields)
 
-    class NotifyFields(ConfigGroup):
-        Enabled: bool = Field(
-            default_factory=lambda: False, description="是否启用账号通知"
-        )
-
-        IfSendMail: bool = Field(
-            default_factory=lambda: False, description="是否发送邮件"
-        )
-
-        IfSendStatistic: bool = Field(
-            default_factory=lambda: False, description="是否发送账号统计信息"
-        )
-
-        IfServerChan: bool = Field(
-            default_factory=lambda: False, description="是否启用 Server 酱"
-        )
-
-        PushLogMode: Literal["关闭", "逐条", "汇总"] = Field(
+    class NotifyFields(UserEntry.Notify):
+        if_send_statistic: Annotated[
+            bool,
+            legacy(group="Notify", name="IfSendStatistic"),
+            ui(visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(default_factory=lambda: False, description="是否发送账号统计信息")
+        push_log_mode: Annotated[
+            Literal["关闭", "逐条", "汇总"],
+            legacy(group="Notify", name="PushLogMode"),
+            ui(visibility=lambda entry: entry._notify_visibility()),
+        ] = Field(
             default_factory=lambda: "汇总",
             description="任务报告节点详情的推送模式（运行记录 diff 出的各任务结果）： 关闭 = 不采集；逐条 = 逐条带回时间戳；汇总 = 按状态聚合",
         )
 
-        ServerChanKey: str = Field(
-            default_factory=lambda: "", description="Server 酱密钥"
-        )
-
-        ToAddress: str = Field(
-            default_factory=lambda: "", description="账号通知收件地址"
-        )
-
-    Notify: NotifyFields = Field(default_factory=NotifyFields)
+    notify: NotifyFields = Field(default_factory=NotifyFields)
 
     class OneDragonFields(ConfigGroup):
         AfterDone: Literal["无", "关闭游戏", "关机"] = Field(
@@ -261,9 +310,11 @@ class ZzzOdUserConfig(UserEntry):
         )
 
     OneDragon: OneDragonFields = Field(default_factory=OneDragonFields)
-    Notify_CustomWebhooks: ConfigCollection[Webhook] = collection(Webhook)
+    custom_webhooks: Annotated[
+        ConfigCollection[Webhook], legacy(group="", name="Notify_CustomWebhooks")
+    ] = collection(Webhook)
 
-    def getTags(self) -> str:
+    def getTags(self) -> list[dict[str, str]]:
         tags = []
         last_status = self.Data.LastProxyStatus
         tags.append(
@@ -272,7 +323,7 @@ class ZzzOdUserConfig(UserEntry):
                 "color": "red" if last_status == "失败" else "green",
             }
         )
-        base = str(self.Info.Base or "independent")
+        base = str(self.info.mode or "independent")
         if base == "independent":
             try:
                 app_list = json.loads(self.OneDragon.AppList or "[]")
@@ -291,7 +342,7 @@ class ZzzOdUserConfig(UserEntry):
                 tags.append({"text": f"一条龙：{enabled_count} 项", "color": "orange"})
             else:
                 tags.append({"text": "一条龙：未编排", "color": "orange"})
-        remained_day = self.Info.RemainedDay
+        remained_day = self.info.remained_day
         if remained_day == -1:
             tag_color = "gold"
         elif remained_day == 0:
@@ -312,7 +363,7 @@ class ZzzOdUserConfig(UserEntry):
                 "color": tag_color,
             }
         )
-        notes = self.Info.Notes
+        notes = self.info.notes
         tags.append(
             {
                 "text": f"备注：{notes}"
@@ -321,43 +372,26 @@ class ZzzOdUserConfig(UserEntry):
                 "color": "pink",
             }
         )
-        return json.dumps(tags, ensure_ascii=False)
+        return tags
 
     @classmethod
     def normalize_payload(cls, data):
         normalized_data = deepcopy(data) if isinstance(data, dict) else {}
-        info = normalized_data.get("Info")
+        normalized_data = cls._prepare_input(normalized_data)
+        info = normalized_data.get("info")
         if (
             isinstance(info, dict)
-            and _utils_constants.normalize_base_source(
-                info.get("Base", info.get("Mode"))
-            )
-            == "native"
+            and _utils_constants.normalize_base_source(info.get("mode")) == "native"
         ):
-            info["IfQuickConfig"] = False
+            info["if_quick_config"] = False
         return normalized_data
 
-    @virtual_field("Info.Tag")
-    def compute_Info_Tag(self):
+    @virtual_field("info.tags")
+    def compute_tags(self) -> list[TagItem]:
         try:
-            return self.getTags()
+            return [TagItem(**item) for item in self.getTags()]
         except Exception as exc:
-            return str(exc)
-
-    class Metadata(UserEntry.Info):
-        name: Virtual[str] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-        enabled: Virtual[bool] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-        proxy_status: Virtual[str] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    info: Metadata = Field(default_factory=Metadata)  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    @virtual_field("info.name")
-    def plugin_name(self) -> str:
-        return self.Info.Name
-
-    @virtual_field("info.enabled")
-    def plugin_enabled(self) -> bool:
-        return self.Info.Status
+            return [TagItem(text=str(exc), color="red")]
 
     @virtual_field("info.proxy_status")
     def plugin_proxy_status(self) -> str:
@@ -369,14 +403,18 @@ class ZzzOdUserConfig(UserEntry):
         """显式设为原生来源时清理注入编排，保留旧更新入口语义。"""
         if not isinstance(data, dict):
             return data
-        info = data.get("Info")
+        data = cls._prepare_input(data)
+        info = data.get("info")
         if (
             not isinstance(info, dict)
-            or _utils_constants.normalize_base_source(info.get("Base")) != "native"
+            or _utils_constants.normalize_base_source(info.get("mode")) != "native"
         ):
             return data
+        # 宿主校验差量时会用已有分组补齐未提交的字段，切换来源的清理由信号执行。
+        if isinstance(data.get("OneDragon"), cls.OneDragonFields):
+            return data
         normalized = deepcopy(data)
-        normalized["Info"]["IfQuickConfig"] = False
+        normalized["info"]["if_quick_config"] = False
         normalized.setdefault("OneDragon", {})["AppList"] = "[]"
         return normalized
 
@@ -391,13 +429,17 @@ class ZzzOdUserConfig(UserEntry):
     async def apply_config_source(
         user: "ZzzOdUserConfig", event: FieldChangeEvent
     ) -> None:
-        if event.value == "native" and user.Info.IfQuickConfig:
-            user.Info.IfQuickConfig = False
-            await user.commit()
+        if event.value != "native":
+            return
+        if user.info.if_quick_config:
+            user.info.if_quick_config = False
+        if user.OneDragon.AppList != "[]":
+            user.OneDragon.AppList = "[]"
+        await user.commit()
 
 
 ZzzOdUserConfig.connect(
-    ZzzOdUserConfig.apply_config_source, phase="runtime", group="Info", field="Base"
+    ZzzOdUserConfig.apply_config_source, phase="runtime", group="info", field="mode"
 )
 
 
@@ -483,7 +525,20 @@ class ZzzOdConfig(ScriptEntry):
             default_factory=lambda: 3, description="单次任务重试次数"
         )
 
+        failure_replay_enabled: Annotated[bool, ui(span=8)] = Field(
+            default=False, description="OBS 失败回放"
+        )
+
     Run: RunFields = Field(default_factory=RunFields)
+
+    @ui_visibility("Run.failure_replay_enabled")
+    def _failure_replay_visibility(self) -> UiVisibility:
+        return (
+            UiVisibility.SHOW
+            if Plugin.services.get("obs.save_replay") is not None
+            else UiVisibility.HIDE
+        )
+
     users: ConfigCollection[ZzzOdUserConfig] = collection(ZzzOdUserConfig)
 
     class Metadata(ScriptEntry.Info):

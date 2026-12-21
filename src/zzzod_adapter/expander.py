@@ -18,6 +18,7 @@ from auto_mas_core.services import wait_until_settled
 from .auto_proxy import ZzzOdAutoProxyWorker
 from .config import ZzzOdConfig, ZzzOdUserConfig
 from .gui_session import ZzzOdConfigWorker, ZzzOdViewWorker
+from .history import save_batch_history
 
 logger = get_logger("ZZZ-OD 调度器")
 
@@ -57,7 +58,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 )
                 await user.record_log_analysis(summary)
                 if isinstance(entry, ZzzOdUserConfig):
-                    log_report.record(user, entry.Notify.PushLogMode, summary)
+                    log_report.record(user, entry.notify.push_log_mode, summary)
             await log_report.send(
                 title=f"{now:%m-%d} | {name}的自动代理任务报告",
                 report=TaskResultReport.from_message(
@@ -79,7 +80,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
 
     def can_run_user(self, entry):
         return super().can_run_user(entry) and (
-            self.task_info.mode != TaskMode.AUTO_PROXY or entry.Info.RemainedDay != 0
+            self.task_info.mode != TaskMode.AUTO_PROXY or entry.info.remained_day != 0
         )
 
     def build_worker(self, user, config, *, device=None):
@@ -125,7 +126,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         direct = []
         for user in users:
             entry = self.resolve_user(user)
-            if isinstance(entry, ZzzOdUserConfig) and entry.Info.Base != "native":
+            if isinstance(entry, ZzzOdUserConfig) and entry.info.mode != "native":
                 inject.append(user)
             else:
                 direct.append(user)
@@ -248,25 +249,20 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 if user.status in ("等待", "运行"):
                     await self.record_user_state(user, status="异常", reason=str(error))
                     if not prepared:
-                        try:
-                            await self.history.save_user_history(
-                                [
-                                    HistoryWrite(
-                                        time=datetime.now().astimezone(),
-                                        username=user.info.name,
-                                        script_name=self.script_info.info.name,
-                                        status="error",
-                                        message=f"账号游戏资源准备失败，未进入一条龙批次：{error}",
-                                        logs=self.script_info.current.log + str(error),
-                                    )
-                                ],
-                                script=self.script_info,
-                                user=user,
-                                log_warning=logger.warning,
-                                collect_attachments=False,
-                            )
-                        except Exception as failure:
-                            logger.warning(f"资源准备失败历史保存失败：{failure}")
+                        await save_batch_history(
+                            self,
+                            user,
+                            [
+                                HistoryWrite(
+                                    time=datetime.now().astimezone(),
+                                    username=user.info.name,
+                                    script_name=self.script_info.info.name,
+                                    status="error",
+                                    message=f"账号游戏资源准备失败，未进入一条龙批次：{error}",
+                                    logs=self.script_info.current.log + str(error),
+                                )
+                            ],
+                        )
         finally:
             if ticket is not None:
                 await wait_until_settled(

@@ -6,7 +6,6 @@
  * 把本文件复制到 env.d.ts 是允许的；禁止各仓自己再实现一份 usePanel。
  *
  * 与 docs/plugin/frontend-architecture.md 冲突时以架构文为准。
- * 29 个 ui/blocks 导出目前仍是 AnyComponent = any，替换真实签名是 Phase A 的 A-02，不在本文件这一轮提前做完编码。
  */
 
 declare module '@auto-mas/host' {
@@ -25,7 +24,7 @@ declare module '@auto-mas/host' {
   }
 
   export interface PluginPanelTarget {
-    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools'
+    kind: 'script' | 'setup' | 'user' | 'plan' | 'settings' | 'notification' | 'tools' | 'game'
     scriptId: string | null
     userId: string | null
     planId: string | null
@@ -75,16 +74,13 @@ declare module '@auto-mas/host' {
     danger?: boolean
   }
 
-  /**
-   * 运行时已有（usePluginUiRuntime 的 mount）。
-   * 形状对齐 FrontendSurfaceMount 并加上 entry / styles。本项按现有行为补进契约，不发明新字段。
-   */
+  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口对齐。 */
   export interface PluginPanelMount {
     pageId: string
     pluginName: string
     revision: string
     activationId: string
-    artifacts: Record<string, unknown>
+    artifacts: Record<string, { entry: string; panelApi: number; styles?: string[] }>
     entry: string
     styles?: string[]
   }
@@ -92,14 +88,55 @@ declare module '@auto-mas/host' {
   /** 运行时已有。translate() 的入参。 */
   export type PluginPanelTranslationKey = string | { key: string; params?: Record<string, unknown> }
 
-  /**
-   * 运行时已有的 groups 项。hints 的字段形状与声明式 ComponentHint 相同；
-   * 正式类型名 DeclarativeHint 在 Phase A 的 A-04 写入，本项不提前发明新字段。
-   */
+  /** 与宿主 OpenAPI 的 ComponentHint 对齐。 */
+  export interface DeclarativeHint {
+    field?: string
+    description?: string | null
+    component?: string
+    secret?: boolean
+    editable?: boolean
+    state?: 'idle' | 'busy' | 'cancelling'
+    cancellable?: boolean
+    masked?: boolean
+    format?: string | null
+    path_kind?: 'file' | 'folder' | 'any' | null
+    path_extensions?: string[]
+    path_must_exist?: boolean
+    min?: number | null
+    max?: number | null
+    precision?: number
+    /** 字段在 24 格动态布局中的列宽（1—24）；省略时使用控件默认宽度。 */
+    span?: number
+    step?: number
+    options?: Array<{ value: string | number | boolean; label?: string }> | null
+    multiple?: boolean
+    ordered?: boolean
+    endpoint?: string | null
+    option_source?: string
+    depends_on?: Record<string, string>
+    action_ref?: string
+    plan_type?: string
+    deps?: string[] | null
+    widget?: string | null
+    /** 分组级实时显隐：按编辑稿中的字段值决定是否展示，不需要先保存。 */
+    show_when?: Record<string, Array<string | number | boolean>>
+  }
+
   export interface PluginPanelGroup {
     name: string
-    hints: ReadonlyArray<object>
+    hints: readonly DeclarativeHint[]
   }
+
+  export interface PluginPanelLeaveContext {
+    /** 本次守卫执行专属的中止信号；守卫结束、超时、取消或面板卸载后自动 abort。 */
+    readonly signal: AbortSignal
+    /** 绑定本次守卫生命周期的确认弹窗；超时或取消时自动关闭，已结束的守卫再次调用将直接返回 { confirmed: false }。 */
+    confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
+  }
+
+  export type PluginPanelLeaveGuard = (
+    context: PluginPanelLeaveContext
+  ) => Promise<boolean> | boolean
 
   export interface PluginPanelContext {
     /** 运行时已有。挂载元信息。 */
@@ -144,20 +181,31 @@ declare module '@auto-mas/host' {
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
     ) => Promise<PluginPanelSaveResult>
+    /**
+     * 切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
+     * 返回手动注销函数；面板卸载、重载或降级时由宿主自动清理。
+     * 单次离页/关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时记录错误、关闭其守卫弹窗并继续后续守卫；总预算耗尽时记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常保护）。
+     * 如需在守卫内弹确认，请使用入参 `context.confirm` 并尊重 `context.signal`（勿用面板级 `panel.confirm`）；仍建议以冲刷在途写入与快速校验为主，避免长耗时交互确认。
+     * 旧宿主或未接入离页守卫的宿主容器中为 undefined。
+     */
+    registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
     runAction: (
       group: string,
-      field: string,
-      value?: unknown
+      field: string
     ) => Promise<'success' | 'cancelled' | 'error'>
     pickPath: (options: PluginPanelPickPathOptions) => Promise<PluginPanelPickPathResult>
     confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
     notify: (severity: PluginPanelSeverity, message: string) => void
     openPage: (pageId: string, query?: Record<string, string>) => void
     back: () => void
+    /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
     openExternal: (url: string) => void
     openScriptSettings?: () => void
-    startNativeSession?: () => Promise<void>
+    startNativeSession?: (operation?: 'config' | 'view') => Promise<void>
+    /** 定位配置页末尾的恢复分组；插件子页沿用恢复弹窗。 */
     openRestoreModal?: () => void
+    /** 仅订阅当前启用实例的同名事件。指定了目标的消息只投递给对应配置。 */
+    onEvent<T extends object>(event: string, listener: (payload: T) => void): () => void
     onConfigReloaded: (listener: (revision: number) => void) => () => void
     showDesktopSession?: () => boolean
     onDesktopSessionChange?: (listener: (id: unknown) => void) => () => void
@@ -177,44 +225,392 @@ declare module '@auto-mas/host' {
    *   必须从 '@auto-mas/host' 调用；禁止再包一层，禁止各仓自己实现一份。
    *   把本文件复制到 env.d.ts 除外。
    */
+  /** game 挂载位只展示当前目标的运行态快照。业务结构由所属插件声明。 */
+  export type GamePanelContext<T extends object = Record<string, unknown>> =
+    Omit<PluginPanelContext, 'values' | 'surface' | 'saveConfig'> & {
+      readonly surface: 'game'
+      readonly values: ComputedRef<{ readonly ui: { readonly maintenance?: Readonly<T> | null } }>
+    }
+
+  export function usePanel<T extends object>(panel: GamePanelContext<T>): GamePanelContext<T>
   export function usePanel(panel: PluginPanelContext): PluginPanelContext
 }
 
 declare module '@auto-mas/ui' {
-  type AnyComponent = any
-  export const AppModal: AnyComponent
-  export const AppPage: AnyComponent
-  export const ConfigEditShell: AnyComponent
-  export const ConfirmActionButton: AnyComponent
-  export const FieldLabelWithHint: AnyComponent
-  export const MirrorCdkStatusHint: AnyComponent
-  export const NoData: AnyComponent
-  export const NumberStepper: AnyComponent
-  export const PageHeader: AnyComponent
-  export const PageSurface: AnyComponent
-  export const PathPickerField: AnyComponent
-  export const PipelineRow: AnyComponent
-  export const ProgramUpdateSettings: AnyComponent
-  export const ScriptHardTimeoutField: AnyComponent
-  export const ScriptRunLimitField: AnyComponent
-  export const SectionCard: AnyComponent
-  export const SettingRow: AnyComponent
-  export const StateView: AnyComponent
-  export const StatusChip: AnyComponent
-  export const SwitchTile: AnyComponent
-  export const UpdatePackageMode: AnyComponent
+  import type { ButtonProps, EmptyProps } from 'ant-design-vue'
+  import type {
+    Component,
+    CSSProperties,
+    DefineSetupFnComponent,
+    PublicProps,
+    SlotsType,
+    VNode,
+  } from 'vue'
+
+  type UiComponent<
+    Props extends Record<string, unknown>,
+    Events extends Record<string, unknown[]> = {},
+    Slots extends Record<string, object> = {},
+  > = DefineSetupFnComponent<
+    Props,
+    { [Event in keyof Events]: (...args: Events[Event]) => void },
+    SlotsType<Slots>
+  >
+
+  type SimpleSlots<Names extends string> = Partial<Record<Names, {}>>
+  type NoDataSize = 'sm' | 'md' | 'lg'
+  type UpdateChannel = 'stable' | 'beta'
+  type PackageMode = 'full' | 'incremental'
+
+  type PathPickerProps<T> = PublicProps & {
+    modelValue: T
+    'onUpdate:modelValue'?: (value: T) => void
+    mode: 'file' | 'folder'
+    placeholder: string
+    pickLabel: string
+    size?: 'large' | 'middle'
+    disabled?: boolean
+    pickDisabled?: boolean
+    onPick?: () => void
+  }
+  type PathPickerContext<T> = {
+    props: PathPickerProps<T>
+    slots: {
+      'before-pick'?: () => VNode[]
+      'after-pick'?: () => VNode[]
+    }
+    emit: {
+      (event: 'pick'): void
+      (event: 'update:modelValue', value: T): void
+    }
+  }
+  type RunLimitProps<T> = PublicProps & {
+    modelValue: T
+    'onUpdate:modelValue'?: (value: T) => void
+    kind: 'daily' | 'retry' | 'timeout'
+    label: string
+    hint: string
+    enhanced?: boolean
+    onSave?: (value: T) => void
+    onChange?: (value: number | string | null) => void
+  }
+  type RunLimitContext<T> = {
+    props: RunLimitProps<T>
+    emit: {
+      (event: 'update:modelValue' | 'save', value: T): void
+      (event: 'change', value: number | string | null): void
+    }
+  }
+
+  export type AppModalSize = 'sm' | 'md' | 'lg' | 'xl' | 'full'
+  export type AppModalFooterMode = 'confirm' | 'close' | 'none' | 'custom'
+  export type AppModalLayer = 'default' | 'nested' | 'blocking'
+  type AppModalComponent = UiComponent<
+    {
+      open: boolean
+      size?: AppModalSize
+      width?: number | string
+      title?: string
+      subtitle?: string
+      icon?: Component
+      footer?: AppModalFooterMode
+      okText?: string
+      cancelText?: string
+      okDanger?: boolean
+      okDisabled?: boolean
+      submitting?: boolean
+      dirty?: boolean
+      sessionKey?: string | number | symbol | null
+      dirtyTitle?: string
+      dirtyDescription?: string
+      dirtyOkText?: string
+      dirtyCancelText?: string
+      scroll?: 'body' | 'none'
+      layer?: AppModalLayer
+      zIndex?: number
+      centered?: boolean
+      destroyOnClose?: boolean
+      maskClosable?: boolean
+      closable?: boolean
+      keyboard?: boolean
+      wrapClassName?: string
+    },
+    { 'update:open': [open: boolean]; ok: []; cancel: [] },
+    SimpleSlots<'header' | 'header-extra' | 'default' | 'footer' | 'footer-left'>
+  >
+  export const AppModal: new (
+    props: InstanceType<AppModalComponent>['$props']
+  ) => InstanceType<AppModalComponent> & { requestClose: () => Promise<boolean> }
+  export const AppPage: UiComponent<
+    { layout?: 'scroll' | 'fill'; maxWidth?: number | string },
+    {},
+    SimpleSlots<'default'>
+  >
+  export const ConfigEditShell: UiComponent<
+    {
+      loading?: boolean
+      error?: string | null
+      loadingTip?: string
+      maxWidth?: number | string
+      surface?: boolean
+    },
+    { retry: [] },
+    SimpleSlots<'header' | 'banner' | 'default' | 'footer' | 'overlay'>
+  >
+  export const ConfirmActionButton: UiComponent<
+    {
+      risk?: 'low' | 'high'
+      tone?: 'danger' | 'warning' | 'info'
+      title: string
+      description?: string
+      okText?: string
+      cancelText?: string
+      overlayStyle?: CSSProperties
+      danger?: boolean
+      type?: ButtonProps['type']
+      size?: ButtonProps['size']
+      disabled?: boolean
+      loading?: boolean
+      confirm: () => void | Promise<unknown>
+    },
+    {},
+    SimpleSlots<'default' | 'icon'>
+  >
+  export const FieldLabelWithHint: UiComponent<{
+    text?: string
+    hint?: string
+    variant?: 'secondary' | 'form'
+  }>
+  export const MirrorCdkStatusHint: UiComponent<
+    {
+      state: { status: string; expiredTime?: number | null; usingGlobalCdk?: boolean } | null
+      checking: boolean
+    },
+    { retry: [] }
+  >
+  export const NoData: UiComponent<
+    {
+      title?: string
+      description?: EmptyProps['description']
+      size?: NoDataSize
+      imageStyle?: EmptyProps['imageStyle']
+    },
+    {},
+    SimpleSlots<'default' | 'description'>
+  >
+  export const NumberStepper: UiComponent<
+    {
+      modelValue: number | null | undefined
+      min?: number
+      max?: number
+      step?: number
+      precision?: number
+      unit?: string
+      /** 当前数值的替代文案，聚焦编辑时恢复数字。 */
+      valueLabel?: string
+      /** @deprecated 即将移除，改用 valueLabel。 */
+      zeroLabel?: string
+      disabled?: boolean
+      ariaLabel?: string
+    },
+    {
+      'update:modelValue': [value: number | null]
+      change: [value: number | null]
+      blur: []
+      step: []
+    }
+  >
+  export const PageHeader: UiComponent<
+    { title?: string; subtitle?: string; icon?: unknown },
+    {},
+    SimpleSlots<'leading' | 'title' | 'meta' | 'search' | 'actions'>
+  >
+  export const PageSurface: UiComponent<
+    {
+      variant?: 'surface' | 'section' | 'transparent'
+      padding?: 'none' | 'sm' | 'md'
+      scrollable?: boolean
+    },
+    {},
+    SimpleSlots<'default'>
+  >
+  export function PathPickerField<T extends string | null | undefined>(
+    props: PathPickerProps<T>,
+    context?: Pick<PathPickerContext<T>, 'slots' | 'emit'>
+  ): VNode & { __ctx?: PathPickerContext<T> }
+  export const PipelineRow: UiComponent<
+    {
+      name: string
+      checked: boolean
+      step?: number
+      summary?: string
+      disabled?: boolean
+      hasDetail?: boolean
+      hint?: string
+      toggleable?: boolean
+    },
+    { change: [checked: boolean] },
+    SimpleSlots<'default' | 'summary' | 'actions'>
+  >
+  export const ProgramUpdateSettings: UiComponent<
+    {
+      ready: boolean
+      enabled: boolean
+      channel: UpdateChannel
+      cdk: string
+      title: string
+      hint: string
+      cdkHint: string
+      variant?: 'plain' | 'card'
+      icon?: Component
+    },
+    {
+      enabled: [value: boolean]
+      channel: [value: UpdateChannel]
+      cdk: [value: string]
+      saveCdk: []
+    },
+    SimpleSlots<'package-mode' | 'cdk-status'>
+  >
+  export const ScriptHardTimeoutField: UiComponent<
+    { value: number; fullWidth?: boolean },
+    { 'update:value': [value: number]; save: [] }
+  >
+  export function ScriptRunLimitField<T extends number | null | undefined>(
+    props: RunLimitProps<T>,
+    context?: Pick<RunLimitContext<T>, 'emit'>
+  ): VNode & { __ctx?: RunLimitContext<T> }
+  export const SectionCard: UiComponent<
+    {
+      title?: string
+      subtitle?: string
+      icon?: Component
+      variant?: 'card' | 'plain' | 'sub'
+      density?: 'default' | 'compact'
+      collapsible?: boolean | 'header'
+      anchorId?: string
+      collapsed?: boolean
+    },
+    { 'update:collapsed': [collapsed: boolean] },
+    SimpleSlots<'default' | 'leading' | 'title' | 'actions' | 'footer'>
+  >
+  export const SettingRow: UiComponent<
+    {
+      label?: string
+      hint?: string
+      description?: string
+      stacked?: boolean
+      child?: boolean
+      disabled?: boolean
+      disabledReason?: string
+      error?: string
+    },
+    {},
+    SimpleSlots<'default' | 'label'>
+  >
+  export const StateView: UiComponent<
+    {
+      loading?: boolean
+      error?: string | null
+      empty?: boolean
+      loadingTip?: string
+      emptyTitle?: string
+      emptyDescription?: string
+      emptySize?: NoDataSize
+      minHeight?: number | string
+      overlayLoading?: boolean
+    },
+    { retry: [] },
+    SimpleSlots<'default' | 'loading' | 'empty' | 'empty-action'> & {
+      error?: (props: { error: string; retry: () => void }) => VNode[]
+    }
+  >
+  export const StatusChip: UiComponent<
+    { tone?: 'success' | 'warning' | 'error' | 'processing' | 'neutral'; dot?: boolean },
+    {},
+    SimpleSlots<'default'>
+  >
+  export const SwitchTile: UiComponent<
+    {
+      title: string
+      checked: boolean
+      description?: string
+      icon?: Component
+      variant?: 'tile' | 'card'
+      disabled?: boolean
+      loading?: boolean
+    },
+    { 'update:checked': [checked: boolean]; change: [checked: boolean] }
+  >
+  export const UpdatePackageMode: UiComponent<
+    { modelValue: PackageMode; disabled?: boolean; size?: 'large' | 'middle' },
+    { 'update:modelValue': [value: PackageMode]; change: [value: PackageMode] }
+  >
 }
 
 declare module '@auto-mas/blocks' {
-  type AnyComponent = any
-  export const BasicInfoBlock: AnyComponent
-  export const ConfigSourceBlock: AnyComponent
-  export const DeclarativeGroup: AnyComponent
-  export const GameBindingBlock: AnyComponent
-  export const MaintenanceBlock: AnyComponent
-  export const NotifyBlock: AnyComponent
-  export const ScriptHooksBlock: AnyComponent
-  export const WebhooksBlock: AnyComponent
+  import type { DefineSetupFnComponent, SlotsType } from 'vue'
+  import type { PluginPanelContext } from '@auto-mas/host'
+
+  type PanelProps = { panel: PluginPanelContext }
+  type BasicInfoExtraFieldLayout = {
+    field: string
+    label?: string
+    hint?: string
+    tooltip?: string[]
+    grid?: { xs?: number; md?: number; startRow?: boolean }
+  }
+  export type BasicInfoExtraField = BasicInfoExtraFieldLayout &
+    (
+      | {
+          type?: 'text' | 'password' | 'select'
+          placeholder?: string
+          options?: Array<{ label: string; value: string }>
+        }
+      | { type: 'tag'; placeholder?: never; options?: never }
+    )
+  type BasicInfoHeading = {
+    isEdit: boolean
+    logoSrc: string
+    saveStatus?: 'idle' | 'saving' | 'saved' | 'error'
+    saveErrorMessage?: string
+    onIconError?: (event: Event) => void
+  }
+  export type ConfigFieldBinding = { group: string; field: string }
+  type ConfigModeOption = {
+    value: boolean | string
+    title: string
+    description: string
+    summary?: string
+    icon?: 'database' | 'file' | 'setting'
+    disabled?: boolean
+    disabledReason?: string
+  }
+
+  export const BasicInfoBlock: DefineSetupFnComponent<
+    PanelProps & { heading?: BasicInfoHeading; extraFields?: Array<string | BasicInfoExtraField> },
+    {},
+    SlotsType<{ default?: {} }>
+  >
+  export const ConfigSourceBlock: DefineSetupFnComponent<
+    PanelProps & {
+      baseBinding?: ConfigFieldBinding
+      quickConfigBinding?: ConfigFieldBinding
+      options?: ConfigModeOption[]
+      alertMessage?: string
+      showActions?: boolean
+      showQuickConfig?: boolean
+      quickConfigReadonly?: boolean
+      compact?: boolean
+      embedded?: boolean
+    }
+  >
+  /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
+  export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
+  export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
+  export const NotifyBlock: DefineSetupFnComponent<PanelProps>
+  export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
+  export const WebhooksBlock: DefineSetupFnComponent<PanelProps>
 }
 
 /**

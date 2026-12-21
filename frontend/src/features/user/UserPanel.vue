@@ -2,7 +2,7 @@
 import { computed, onMounted, onScopeDispose, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { QuestionCircleOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { BasicInfoBlock, ConfigSourceBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
+import { BasicInfoBlock, ConfigSourceBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
 import { FieldLabelWithHint, NoData, SectionCard } from '@auto-mas/ui'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
 import { translatePanelLabel } from '../../shared/panelLabels'
@@ -69,14 +69,14 @@ const reloadHint = ref(false)
 const importRevision = ref(0)
 const launchArgsOpen = ref<string[]>([])
 
-const nativeMode = computed(() => config.value.Info?.Base === 'native')
+const nativeMode = computed(() => config.value.info?.mode === 'native')
 const hasRoot = computed(() => Boolean(scriptRoot.value))
 const configModeOptions = computed(() => [
   {
     value: 'shared',
     title: t('configModeShared'),
     description: t('configModeSharedDesc'),
-    icon: 'database',
+    icon: 'database' as const,
     disabled: true,
     disabledReason: t('scriptModeDisabled'),
   },
@@ -84,13 +84,13 @@ const configModeOptions = computed(() => [
     value: 'independent',
     title: t('configModeIndependent'),
     description: t('configModeIndependentDesc'),
-    icon: 'database',
+    icon: 'database' as const,
   },
   {
     value: 'native',
     title: t('configModeNative'),
     description: t('configModeNativeDesc'),
-    icon: 'setting',
+    icon: 'setting' as const,
   },
 ])
 const configModeAlert = computed(() =>
@@ -164,7 +164,7 @@ const launchArgumentOn = computed(() =>
 const taskScope = computed(() =>
   JSON.stringify([
     scriptRoot.value,
-    config.value.Info?.Base,
+    config.value.info?.mode,
     native.value?.instanceIdx,
     importRevision.value,
   ])
@@ -238,7 +238,7 @@ watch(launchArgumentOn, on => {
 
 // 配置源切换（独立 <-> 原生）即时生效，无需重新打开页面。
 watch(
-  () => String(config.value.Info?.Base ?? ''),
+  () => String(config.value.info?.mode ?? ''),
   (base, previous) => {
     if (!hasRoot.value) return
     if (base === 'native' && previous !== 'native') {
@@ -784,7 +784,7 @@ function saveInstanceRunMode(next: unknown) {
 
 function saveLauncherMode(next: unknown) {
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'Info', field: 'LauncherMode', value: String(next ?? '自动') }], 'commit')
+    const result = await panel.saveConfig([{ group: 'info', field: 'launcher_mode', value: String(next ?? '自动') }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
@@ -880,7 +880,7 @@ onUnmounted(() => {
         :show-quick-config="false"
         :options="configModeOptions"
         :alert-message="configModeAlert"
-        :base-binding="{ group: 'Info', field: 'Base' }"
+        :base-binding="{ group: 'info', field: 'mode' }"
       />
 
       <template v-if="hasRoot">
@@ -958,7 +958,7 @@ onUnmounted(() => {
               </template>
               <a-select
                 v-bind="selectPopupProps"
-                :value="String(config.Info?.LauncherMode ?? '自动')"
+                :value="String(config.info?.launcher_mode ?? '自动')"
                 size="large"
                 style="width: 100%"
                 :loading="loading"
@@ -1047,6 +1047,8 @@ onUnmounted(() => {
         </a-row>
       </template>
     </BasicInfoBlock>
+
+    <GameBindingBlock :panel="panel" />
 
     <a-form v-if="hasRoot" layout="vertical" class="zzzod-panel">
       <SectionCard variant="plain" :title="t('launchArgsTitle')">

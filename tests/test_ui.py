@@ -38,7 +38,7 @@ BINDINGS = [
     ("setup", "ZzzOd", "script"),
     ("user", "ZzzOd", "user"),
 ]
-LOCALES = ("zh-CN", "en-US", "ja-JP")
+LOCALES = ("zh-CN", "zh-TW", "en-US", "ja-JP", "de-DE", "sv-SE")
 WAVE_2_MESSAGES = {
     "accountRequiredTip",
     "directTasksDesc",
@@ -146,9 +146,10 @@ async def test_editor_surfaces_and_scoped_routes(editor_host, tmp_path, monkeypa
         ("mas", "user"),
         ("onedragon", "script"),
     ]
-    assert any(
-        hint["field"] == "edit_native" and hint["editable"]
-        for hint in user._get_ui_hints()["action"]
+    assert "ScriptConfig" in user.info.supported_modes
+    assert all(
+        hint["field"] != "edit_native"
+        for hint in user._get_ui_hints().get("action", [])
     )
     for pool in ui.backupTargets:
         assert (await Config.list_config_backups(script_id, user_id, pool.key))[
@@ -178,7 +179,7 @@ async def test_editor_surfaces_and_scoped_routes(editor_host, tmp_path, monkeypa
         )
         assert edit_script.json() == {
             "rootPath": str(installation),
-            "users": [{"value": user_id, "label": user.Info.Name}],
+            "users": [{"value": user_id, "label": user.info.name}],
         }
 
         edit_user = await client.get(
@@ -189,12 +190,15 @@ async def test_editor_surfaces_and_scoped_routes(editor_host, tmp_path, monkeypa
             "base": "independent",
         }
 
+        user.OneDragon.AppList = '[{"app_id": "daily", "enabled": true}]'
+        await user.commit()
         result = await client.post(
             "/api/scripts/user/update",
             json={**ids, "data": {"Info": {"Base": "native"}}},
         )
         assert result.status_code == result.json()["code"] == 200, result.text
-        assert user.Info.IfQuickConfig is False
+        assert user.info.if_quick_config is False
+        assert user.OneDragon.AppList == "[]"
         assert (
             await client.get(
                 f"{prefix}/editor/user/{script_id}/{user_id}", headers=headers
@@ -220,7 +224,7 @@ async def test_editor_surfaces_and_scoped_routes(editor_host, tmp_path, monkeypa
             json={**ids, "data": {"OneDragon": {"AfterDone": "无"}}},
         )
         assert result.status_code == result.json()["code"] == 200, result.text
-        assert user.Info.Base == "independent"
+        assert user.info.mode == "independent"
         assert user.OneDragon.AfterDone == "无"
 
     assert not any(
@@ -245,7 +249,7 @@ def test_panel_locales_have_matching_keys():
         json.loads((PACKAGE / "i18n" / f"{locale}.json").read_text(encoding="utf-8"))
         for locale in LOCALES
     ]
-    assert catalogs[0].keys() == catalogs[1].keys() == catalogs[2].keys()
+    assert all(catalog.keys() == catalogs[0].keys() for catalog in catalogs[1:])
 
 
 def test_panel_sources_use_host_dropdowns_and_translations():
