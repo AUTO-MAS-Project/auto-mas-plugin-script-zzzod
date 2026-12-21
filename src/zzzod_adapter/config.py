@@ -16,10 +16,11 @@
 #   You should have received a copy of the GNU Affero General Public License
 #   along with AUTO-MAS. If not, see <https://www.gnu.org/licenses/>.
 
-"""绝区零一条龙托管和账号配置，沿用原有专项字段。"""
+"""绝区零一条龙托管和账号配置，接手内置专项的旧配置。"""
 
 import json
 from copy import deepcopy
+from datetime import datetime
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from auto_mas_core import (
@@ -38,6 +39,7 @@ from auto_mas_core.host.config import (
     collection,
     encrypted,
     legacy,
+    tz,
     ui,
     virtual_field,
 )
@@ -49,10 +51,9 @@ from auto_mas_core.host.config_types import (
 )
 from auto_mas_core.host.models_config_queue import Webhook
 from auto_mas_core.host.models_config_shared import (
-    AccountRunFields,
-    AccountRunStatusFields,
     none_as,
 )
+from auto_mas_core.host.utils import UTC4
 from auto_mas_core.host.utils import constants as _utils_constants
 from pydantic import Field, model_validator
 
@@ -81,7 +82,7 @@ class ZzzOdUserConfig(UserEntry):
         script = self.parent.parent if self.parent is not None else None
         return (
             UiVisibility.SHOW
-            if script is not None and script.Game.Enabled
+            if script is not None and script.game_options.enabled
             else UiVisibility.HIDE
         )
 
@@ -94,84 +95,117 @@ class ZzzOdUserConfig(UserEntry):
     痕迹）。原生（native）来源不使用字段配置，直接以 zzz-od 原生配置运行。
     """
 
-    class DataFields(AccountRunFields, AccountRunStatusFields):
-        LauncherLastGood: Annotated[
+    class DataFields(ConfigGroup):
+        last_proxy_date: Annotated[
+            datetime,
+            tz(UTC4),
+            ui(format="date"),
+            legacy(group="Data", name="LastProxyDate"),
+        ] = Field(
+            default_factory=lambda: datetime(2000, 1, 1, tzinfo=UTC4),
+            description="上次代理日期",
+        )
+        proxy_times: Annotated[
+            int, Field(ge=0, le=9999), legacy(group="Data", name="ProxyTimes")
+        ] = Field(default=0, description="代理次数")
+        last_proxy_status: Annotated[
+            Literal["未知", "成功", "失败", "维护中", "运行中"],
+            legacy(group="Data", name="LastProxyStatus"),
+        ] = Field(default="未知", description="上次代理状态")
+        launcher_last_good: Annotated[
             Literal["", "原始", "集成"],
             ui(visibility=UiVisibility.HIDE),
+            legacy(group="Data", name="LauncherLastGood"),
         ] = Field(
             default_factory=lambda: "",
             description='智能启动器模式最近一次成功运行的启动器（""=尚未记录；下次智能优先用它）',
         )
 
-    Data: DataFields = Field(default_factory=DataFields)
+    data: DataFields = Field(default_factory=DataFields)
 
     class GameFields(ConfigGroup):
-        BilibiliAccountName: str = Field(
-            default_factory=lambda: "", description="B服登录账号名"
-        )
+        bilibili_account_name: Annotated[
+            str, legacy(group="Game", name="BilibiliAccountName")
+        ] = Field(default_factory=lambda: "", description="B服登录账号名")
 
-        CustomWinTitle: str = Field(
-            default_factory=lambda: "", description="自定义窗口标题"
-        )
+        custom_win_title: Annotated[
+            str, legacy(group="Game", name="CustomWinTitle")
+        ] = Field(default_factory=lambda: "", description="自定义窗口标题")
 
-        Dx12: bool = Field(
+        dx12: Annotated[bool, legacy(group="Game", name="Dx12")] = Field(
             default_factory=lambda: False,
             description="DX12 启动（MAS 便捷开关：注入时把 -use-d3d12 合并进一条龙的 launch_argument_advance；上游无独立字段，勾选框是唯一权威）",
         )
 
-        FullScreen: Literal["0", "1"] = Field(
+        full_screen: Annotated[
+            Literal["0", "1"], legacy(group="Game", name="FullScreen")
+        ] = Field(
             default_factory=lambda: "0",
             description="全屏模式（上游枚举原值为字符串：'0'=窗口化 '1'=全屏）",
         )
 
-        GameLanguage: Literal["cn", "en"] = Field(
-            default_factory=lambda: "cn", description="游戏界面语言"
-        )
+        game_language: Annotated[
+            Literal["cn", "en"], legacy(group="Game", name="GameLanguage")
+        ] = Field(default_factory=lambda: "cn", description="游戏界面语言")
 
-        GamePath: FilePath = Field(
+        game_path: Annotated[FilePath, legacy(group="Game", name="GamePath")] = Field(
             default_factory=lambda: None,
             description="游戏 exe 完整路径（ZenlessZoneZero.exe）",
         )
 
-        GameRegion: Literal["cn", "cn_b", "us", "eu", "asia", "twhkmo"] = Field(
+        game_region: Annotated[
+            Literal["cn", "cn_b", "us", "eu", "asia", "twhkmo"],
+            legacy(group="Game", name="GameRegion"),
+        ] = Field(
             default_factory=lambda: "cn",
             description="游戏区服（zzz-od game_account.yml 的 game_region 取值）",
         )
 
-        LaunchArgument: bool = Field(
+        launch_argument: Annotated[
+            bool, legacy(group="Game", name="LaunchArgument")
+        ] = Field(
             default_factory=lambda: False,
             description="一条龙游戏启动参数（game.yml 六字段，照抄上游 BasicGameConfig 默认值与取值；一条龙启动游戏时消费，总开关关闭则全部不生效）： 启动参数总开关",
         )
 
-        LaunchArgumentAdvance: str = Field(
+        launch_argument_advance: Annotated[
+            str, legacy(group="Game", name="LaunchArgumentAdvance")
+        ] = Field(
             default_factory=lambda: "",
             description="高级参数（原样透传给一条龙拼接，上游不解析，不做 shlex 校验）",
         )
 
-        Monitor: Literal["1", "2", "3", "4"] = Field(
+        monitor: Annotated[
+            Literal["1", "2", "3", "4"], legacy(group="Game", name="Monitor")
+        ] = Field(
             default_factory=lambda: "1",
             description="显示器序号（上游枚举原值为字符串）",
         )
 
-        Platform: Literal["PC"] = Field(
-            default_factory=lambda: "PC",
-            description="游戏平台（上游枚举 GamePlatformEnum.PC 的真实值为大写 'PC'）",
+        platform: Annotated[Literal["PC"], legacy(group="Game", name="Platform")] = (
+            Field(
+                default_factory=lambda: "PC",
+                description="游戏平台（上游枚举 GamePlatformEnum.PC 的真实值为大写 'PC'）",
+            )
         )
 
-        PopupWindow: bool = Field(
+        popup_window: Annotated[bool, legacy(group="Game", name="PopupWindow")] = Field(
             default_factory=lambda: False,
             description="无边框窗口（一条龙拼参时转 -popupwindow）",
         )
 
-        ScreenSize: Literal["1920x1080", "2560x1440", "3840x2160"] = Field(
+        screen_size: Annotated[
+            Literal["1920x1080", "2560x1440", "3840x2160"],
+            legacy(group="Game", name="ScreenSize"),
+        ] = Field(
             default_factory=lambda: "1920x1080", description="窗口尺寸（上游枚举原值）"
         )
 
-        UseCustomWinTitle: bool = Field(
-            default_factory=lambda: False, description="是否使用自定义窗口标题"
-        )
+        use_custom_win_title: Annotated[
+            bool, legacy(group="Game", name="UseCustomWinTitle")
+        ] = Field(default_factory=lambda: False, description="是否使用自定义窗口标题")
 
-    Game: GameFields = Field(default_factory=GameFields)
+    game_options: GameFields = Field(default_factory=GameFields)
 
     @model_validator(mode="before")
     @classmethod
@@ -299,24 +333,27 @@ class ZzzOdUserConfig(UserEntry):
     notify: NotifyFields = Field(default_factory=NotifyFields)
 
     class OneDragonFields(ConfigGroup):
-        AfterDone: Literal["无", "关闭游戏", "关机"] = Field(
+        after_done: Annotated[
+            Literal["无", "关闭游戏", "关机"],
+            legacy(group="OneDragon", name="AfterDone"),
+        ] = Field(
             default_factory=lambda: "关闭游戏",
             description="游戏结束后操作（仅 MAS 拉起的一条龙运行消费：CLI 传参 --close-game / --shutdown 60；无=不传参，游戏保持运行。 与一条龙原生 GUI 的「结束后」下拉无关——原生 after_done 只在 从 GUI 内启动运行时被消费，CLI 路径不读它）",
         )
 
-        AppList: str = Field(
+        app_list: Annotated[str, legacy(group="OneDragon", name="AppList")] = Field(
             default_factory=lambda: "[]",
             description='一条龙任务编排（JSON 数组字符串 [{"app_id": "...", "enabled": true}, ...]， 数组顺序即执行顺序；enabled=false 的任务由 zzz-od 跳过）',
         )
 
-    OneDragon: OneDragonFields = Field(default_factory=OneDragonFields)
+    one_dragon: OneDragonFields = Field(default_factory=OneDragonFields)
     custom_webhooks: Annotated[
         ConfigCollection[Webhook], legacy(group="", name="Notify_CustomWebhooks")
     ] = collection(Webhook)
 
     def getTags(self) -> list[dict[str, str]]:
         tags = []
-        last_status = self.Data.LastProxyStatus
+        last_status = self.data.last_proxy_status
         tags.append(
             {
                 "text": f"上次：{_tag_last_status(last_status)}",
@@ -326,7 +363,7 @@ class ZzzOdUserConfig(UserEntry):
         base = str(self.info.mode or "independent")
         if base == "independent":
             try:
-                app_list = json.loads(self.OneDragon.AppList or "[]")
+                app_list = json.loads(self.one_dragon.app_list or "[]")
             except (TypeError, ValueError):
                 app_list = []
             if not isinstance(app_list, list):
@@ -395,7 +432,7 @@ class ZzzOdUserConfig(UserEntry):
 
     @virtual_field("info.proxy_status")
     def plugin_proxy_status(self) -> str:
-        return self.Data.LastProxyStatus
+        return self.data.last_proxy_status
 
     @model_validator(mode="before")
     @classmethod
@@ -411,11 +448,11 @@ class ZzzOdUserConfig(UserEntry):
         ):
             return data
         # 宿主校验差量时会用已有分组补齐未提交的字段，切换来源的清理由信号执行。
-        if isinstance(data.get("OneDragon"), cls.OneDragonFields):
+        if isinstance(data.get("one_dragon"), cls.OneDragonFields):
             return data
         normalized = deepcopy(data)
         normalized["info"]["if_quick_config"] = False
-        normalized.setdefault("OneDragon", {})["AppList"] = "[]"
+        normalized.setdefault("one_dragon", {})["app_list"] = "[]"
         return normalized
 
     async def _activate_from_payload(
@@ -433,8 +470,8 @@ class ZzzOdUserConfig(UserEntry):
             return
         if user.info.if_quick_config:
             user.info.if_quick_config = False
-        if user.OneDragon.AppList != "[]":
-            user.OneDragon.AppList = "[]"
+        if user.one_dragon.app_list != "[]":
+            user.one_dragon.app_list = "[]"
         await user.commit()
 
 
@@ -448,90 +485,113 @@ class ZzzOdConfig(ScriptEntry):
         ClientBinding,
         ui(
             visibility=lambda entry: (
-                UiVisibility.SHOW if entry.Game.Enabled else UiVisibility.HIDE
+                UiVisibility.SHOW if entry.game_options.enabled else UiVisibility.HIDE
             )
         ),
     ] = Field(default_factory=ClientBinding)
     "绝区零一条龙配置（zzz-od 线）"
 
     class GameFields(ConfigGroup):
-        AccountSwitch: Annotated[
+        account_switch: Annotated[
             Literal["单实例切换", "多实例切换", "MAS切换"],
             ui(options=["单实例切换", "多实例切换"]),
+            legacy(group="Game", name="AccountSwitch"),
         ] = Field(
             default_factory=lambda: "单实例切换",
             description="多账号账号切换方式（托管级下拉，value 对应 manager 的分派分支）： 单实例切换（默认，推荐）= 逐账号独立会话：注入该账号配置 → 单实例 运行（仅运行当前，无槽间切换）→ 跑完关闭 → 下一个账号。失败域 隔离最好，重试只重启失败账号； 多实例切换（不推荐）= 全部启用账号合并为一轮多账号运行，一条龙内部 依次切换账号。总时长最短，但单槽失败会拖整轮重试、切换次数随 账号数线性增长； MAS切换 = MAS 侧 OCR 操控游戏完成账号切换后交一条龙运行（暂未开放）。",
         )
 
-        Arguments: CliArgumentString = Field(
-            default_factory=lambda: "", description="游戏启动参数"
+        arguments: Annotated[
+            CliArgumentString, legacy(group="Game", name="Arguments")
+        ] = Field(default_factory=lambda: "", description="游戏启动参数")
+
+        close_on_finish: Annotated[bool, legacy(group="Game", name="CloseOnFinish")] = (
+            Field(
+                default_factory=lambda: True,
+                description="任务结束后由 MAS 关闭游戏（收尾/手动停止时按进程名结束游戏本体， 覆盖失败重试与手动停止场景，是「结束后操作」的兜底）。与账号级 OneDragon.after_done 下发的 --close-game 相互独立，同时配置会各 执行一次（无害）",
+            )
         )
 
-        CloseOnFinish: bool = Field(
-            default_factory=lambda: True,
-            description="任务结束后由 MAS 关闭游戏（收尾/手动停止时按进程名结束游戏本体， 覆盖失败重试与手动停止场景，是「结束后操作」的兜底）。与账号级 OneDragon.AfterDone 下发的 --close-game 相互独立，同时配置会各 执行一次（无害）",
-        )
-
-        Enabled: bool = Field(
+        enabled: Annotated[bool, legacy(group="Game", name="Enabled")] = Field(
             default_factory=lambda: False,
             description="是否由 MAS 管理游戏进程（任务前启动游戏由此开关总控）",
         )
 
-        LaunchBeforeTask: bool = Field(
+        launch_before_task: Annotated[
+            bool, legacy(group="Game", name="LaunchBeforeTask")
+        ] = Field(
             default_factory=lambda: False,
             description="任务前由 MAS 启动游戏（检测到游戏进程正在运行时跳过重复启动）",
         )
 
-        Path: FilePath = Field(
+        path: Annotated[FilePath, legacy(group="Game", name="Path")] = Field(
             default_factory=lambda: None,
             description="游戏路径（游戏本体 ZenlessZoneZero.exe）",
         )
 
-        WaitTime: Annotated[int, Field(ge=0, le=9999), none_as(0)] = Field(
+        wait_time: Annotated[
+            int, Field(ge=0, le=9999), none_as(0), legacy(group="Game", name="WaitTime")
+        ] = Field(
             default_factory=lambda: 60,
             description="启动游戏后的等待时间（秒）",
         )
 
-    Game: GameFields = Field(default_factory=GameFields)
+    game_options: GameFields = Field(default_factory=GameFields)
 
-    class InfoFields(ConfigGroup):
-        Name: str = Field(
+    class InfoFields(ScriptEntry.Info):
+        name: Annotated[str, legacy(group="Info", name="Name")] = Field(
             default_factory=lambda: "新绝区零一条龙托管", description="托管名称"
         )
 
-        RootPath: FolderPath = Field(
+        root_path: Annotated[FolderPath, legacy(group="Info", name="RootPath")] = Field(
             default_factory=lambda: None,
             description="zzz-od 安装根目录（含 OneDragon 启动器、src 与 config）",
         )
 
-    Info: InfoFields = Field(default_factory=InfoFields)
+    info: InfoFields = Field(default_factory=InfoFields)
 
     class RunFields(ConfigGroup):
-        HardTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
+        hard_time_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            legacy(group="Run", name="HardTimeLimit"),
+        ] = Field(
             default_factory=lambda: 120,
             description="单账号运行总时限（分钟），包含等待和全部重试",
         )
 
-        ProxyTimesLimit: Annotated[int, Field(ge=0, le=9999), none_as(0)] = Field(
-            default_factory=lambda: 0, description="每日代理次数上限"
-        )
+        proxy_times_limit: Annotated[
+            int,
+            Field(ge=0, le=9999),
+            none_as(0),
+            legacy(group="Run", name="ProxyTimesLimit"),
+        ] = Field(default_factory=lambda: 0, description="每日代理次数上限")
 
-        RunTimeLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
+        run_time_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            legacy(group="Run", name="RunTimeLimit"),
+        ] = Field(
             default_factory=lambda: 40,
             description="单次运行超时时间（分钟）；这是日志停滞超时（latest_time 距今），不是 总时长上限——一条龙持续写日志就不会触发；启动器层故障（不写应用层 日志）也靠它兜底超时后切换启动器",
         )
 
-        RunTimesLimit: Annotated[int, Field(ge=1, le=9999), none_as(1)] = Field(
-            default_factory=lambda: 3, description="单次任务重试次数"
-        )
+        run_times_limit: Annotated[
+            int,
+            Field(ge=1, le=9999),
+            none_as(1),
+            legacy(group="Run", name="RunTimesLimit"),
+        ] = Field(default_factory=lambda: 3, description="单次任务重试次数")
 
-        failure_replay_enabled: Annotated[bool, ui(span=8)] = Field(
-            default=False, description="OBS 失败回放"
-        )
+        failure_replay_enabled: Annotated[
+            bool, ui(span=8), legacy(group="Run", name="failure_replay_enabled")
+        ] = Field(default=False, description="OBS 失败回放")
 
-    Run: RunFields = Field(default_factory=RunFields)
+    run: RunFields = Field(default_factory=RunFields)
 
-    @ui_visibility("Run.failure_replay_enabled")
+    @ui_visibility("run.failure_replay_enabled")
     def _failure_replay_visibility(self) -> UiVisibility:
         return (
             UiVisibility.SHOW
@@ -540,15 +600,6 @@ class ZzzOdConfig(ScriptEntry):
         )
 
     users: ConfigCollection[ZzzOdUserConfig] = collection(ZzzOdUserConfig)
-
-    class Metadata(ScriptEntry.Info):
-        name: Virtual[str] = None  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    info: Metadata = Field(default_factory=Metadata)  # pyright: ignore[reportIncompatibleVariableOverride]
-
-    @virtual_field("info.name")
-    def plugin_name(self) -> str:
-        return self.Info.Name
 
     async def _activate_from_payload(
         self, payload: dict[str, Any], *, regenerate_uuids: bool = False

@@ -30,7 +30,7 @@ def _used_slots(script: ScriptEntry, user_ids: frozenset[str]) -> set[int]:
     from .slots import collect_used_slot_idxs
 
     return collect_used_slot_idxs(
-        Path(script.Info.RootPath),
+        Path(script.info.root_path),
         scripts=Config.ScriptConfig,
         exclude_uids={UUID(uid) for uid in user_ids},
     )

@@ -25,7 +25,7 @@ const regions = computed(() =>
 const languages = computed(() =>
   ['cn', 'en'].map(value => ({ value, label: t('language.' + value) }))
 )
-const isBilibili = computed(() => String(config.value.Game?.GameRegion ?? '') === 'cn_b')
+const isBilibili = computed(() => String(config.value.game_options?.game_region ?? '') === 'cn_b')
 
 const accountDraft = ref(String(config.value.info?.id ?? ''))
 const passwordDraft = ref(String(config.value.info?.password ?? ''))
@@ -40,7 +40,7 @@ watch(
 
 function persist(field: string, value: Value) {
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'Game', field: field, value: value }], 'commit')
+    const result = await panel.saveConfig([{ group: 'game_options', field: field, value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
@@ -69,21 +69,21 @@ function commitPassword() {
     <a-col :xs="24" :md="12">
       <FieldInput :panel="panel"
         :label="t('gameRegion')"
-        :value="config.Game?.GameRegion ?? ''"
-        :error="fieldError('Game', 'GameRegion')"
+        :value="config.game_options?.game_region ?? ''"
+        :error="fieldError('game_options', 'game_region')"
         :options="regions"
         :disabled="props.disabled"
-        @change="persist('GameRegion', $event)"
+        @change="persist('game_region', $event)"
       />
     </a-col>
     <a-col :xs="24" :md="12">
       <FieldInput :panel="panel"
         :label="t('gameLanguage')"
-        :value="config.Game?.GameLanguage ?? ''"
-        :error="fieldError('Game', 'GameLanguage')"
+        :value="config.game_options?.game_language ?? ''"
+        :error="fieldError('game_options', 'game_language')"
         :options="languages"
         :disabled="props.disabled"
-        @change="persist('GameLanguage', $event)"
+        @change="persist('game_language', $event)"
       />
     </a-col>
   </a-row>
@@ -133,10 +133,10 @@ function commitPassword() {
     <a-col :xs="24" :md="12">
       <FieldInput :panel="panel"
         :label="t('bilibiliAccount')"
-        :value="config.Game?.BilibiliAccountName ?? ''"
-        :error="fieldError('Game', 'BilibiliAccountName')"
+        :value="config.game_options?.bilibili_account_name ?? ''"
+        :error="fieldError('game_options', 'bilibili_account_name')"
         :disabled="props.disabled"
-        @change="persist('BilibiliAccountName', $event)"
+        @change="persist('bilibili_account_name', $event)"
       />
     </a-col>
   </a-row>

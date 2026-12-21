@@ -90,8 +90,8 @@ async def test_activate_legacy_accounts(monkeypatch, credentials):
     assert user.info.mode == "native"
     assert not user.info.if_quick_config
     assert user.info.slot_idx == 1001
-    assert user.Data.ProxyTimes == 7
-    assert user.Data.LauncherLastGood == "集成"
+    assert user.data.proxy_times == 7
+    assert user.data.launcher_last_good == "集成"
     assert user.notify.push_log_mode == "逐条"
     assert "UserData" in payload
 

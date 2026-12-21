@@ -551,7 +551,7 @@ async def get_script_editor_context(script_id: UUID):
     except (KeyError, TypeError) as error:
         raise HTTPException(404, "绝区零一条龙托管不存在") from error
     return {
-        "rootPath": str(script.Info.RootPath or ""),
+        "rootPath": str(script.info.root_path or ""),
         "users": [
             {"value": str(uid), "label": user.info.name}
             for uid, user in script.users.items()
@@ -568,7 +568,7 @@ async def get_user_editor_context(script_id: UUID, user_id: UUID):
         user = script.users[user_id]
     except (KeyError, TypeError) as error:
         raise HTTPException(404, "绝区零一条龙账号不存在") from error
-    return {"rootPath": str(script.Info.RootPath or ""), "base": user.info.mode}
+    return {"rootPath": str(script.info.root_path or ""), "base": user.info.mode}
 
 
 logger = get_logger("托管管理 API")

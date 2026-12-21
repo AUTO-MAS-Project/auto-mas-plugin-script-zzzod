@@ -30,12 +30,12 @@ const { get } = zzzodRequests(panel)
 const isSetup = computed(() => panel.target.kind === 'setup')
 const fieldError = (group: string, field: string) => panel.fieldErrors.value[`${group}.${field}`]
 const name = ref('')
-const rootPath = computed(() => String(config.value.Info?.RootPath ?? ''))
+const rootPath = computed(() => String(config.value.info?.root_path ?? ''))
 const runCollapsed = ref(isSetup.value)
 const launcherStatus = ref<'checking' | 'available' | 'missing' | 'check'>('check')
 
 watch(
-  () => config.value.Info?.Name,
+  () => config.value.info?.name,
   value => {
     name.value = String(value ?? '')
   },
@@ -72,48 +72,48 @@ async function saveField(group: string, field: string, value: Value) {
 }
 
 function commitName() {
-  if (name.value === String(config.value.Info?.Name ?? '')) return
-  void run(() => saveField('Info', 'Name', name.value))
+  if (name.value === String(config.value.info?.name ?? '')) return
+  void run(() => saveField('info', 'name', name.value))
 }
 
 function selectRootPath() {
   void run(async () => {
     const { code, path } = await panel.pickPath({ mode: 'folder' })
     if (code) throw new Error(t('pickerUnavailable'))
-    if (path && path !== rootPath.value) await saveField('Info', 'RootPath', path)
+    if (path && path !== rootPath.value) await saveField('info', 'root_path', path)
   })
 }
 
 const game = reactive({
-  Enabled: false,
-  LaunchBeforeTask: false,
-  Arguments: '',
-  WaitTime: 60,
-  CloseOnFinish: true,
-  AccountSwitch: '单实例切换',
+  enabled: false,
+  launch_before_task: false,
+  arguments: '',
+  wait_time: 60,
+  close_on_finish: true,
+  account_switch: '单实例切换',
 })
 const limits = reactive({
-  HardTimeLimit: 120,
-  ProxyTimesLimit: 0,
-  RunTimesLimit: 3,
-  RunTimeLimit: 40,
+  hard_time_limit: 120,
+  proxy_times_limit: 0,
+  run_times_limit: 3,
+  run_time_limit: 40,
 })
 
 watch(
   [config, () => panel.configRevision.value],
   ([latest]) => {
-    const gameFields = latest.Game ?? {}
-    const runFields = latest.Run ?? {}
-    game.Enabled = Boolean(gameFields.Enabled)
-    game.LaunchBeforeTask = Boolean(gameFields.LaunchBeforeTask)
-    game.Arguments = String(gameFields.Arguments ?? '')
-    game.WaitTime = Number(gameFields.WaitTime ?? 60)
-    game.CloseOnFinish = gameFields.CloseOnFinish !== false
-    game.AccountSwitch = String(gameFields.AccountSwitch ?? '单实例切换')
-    limits.HardTimeLimit = Number(runFields.HardTimeLimit ?? 120)
-    limits.ProxyTimesLimit = Number(runFields.ProxyTimesLimit ?? 0)
-    limits.RunTimesLimit = Number(runFields.RunTimesLimit ?? 3)
-    limits.RunTimeLimit = Number(runFields.RunTimeLimit ?? 40)
+    const gameFields = latest.game_options ?? {}
+    const runFields = latest.run ?? {}
+    game.enabled = Boolean(gameFields.enabled)
+    game.launch_before_task = Boolean(gameFields.launch_before_task)
+    game.arguments = String(gameFields.arguments ?? '')
+    game.wait_time = Number(gameFields.wait_time ?? 60)
+    game.close_on_finish = gameFields.close_on_finish !== false
+    game.account_switch = String(gameFields.account_switch ?? '单实例切换')
+    limits.hard_time_limit = Number(runFields.hard_time_limit ?? 120)
+    limits.proxy_times_limit = Number(runFields.proxy_times_limit ?? 0)
+    limits.run_times_limit = Number(runFields.run_times_limit ?? 3)
+    limits.run_time_limit = Number(runFields.run_time_limit ?? 40)
   },
   { immediate: true, deep: true }
 )
@@ -125,31 +125,31 @@ const accountSwitchOptions = computed(() => [
 ])
 
 function commitGame(field: string, value: Value) {
-  void run(() => saveField('Game', field, value))
+  void run(() => saveField('game_options', field, value))
 }
 
 function commitRun(field: string, value: Value) {
-  void run(() => saveField('Run', field, value))
+  void run(() => saveField('run', field, value))
 }
 
 function commitArguments() {
-  if (game.Arguments === String(config.value.Game?.Arguments ?? '')) return
-  commitGame('Arguments', game.Arguments)
+  if (game.arguments === String(config.value.game_options?.arguments ?? '')) return
+  commitGame('arguments', game.arguments)
 }
 
 function commitWaitTime() {
-  if (game.WaitTime === Number(config.value.Game?.WaitTime ?? 60)) return
-  commitGame('WaitTime', game.WaitTime)
+  if (game.wait_time === Number(config.value.game_options?.wait_time ?? 60)) return
+  commitGame('wait_time', game.wait_time)
 }
 
 function commitAccountSwitch(value: unknown) {
-  game.AccountSwitch = String(value)
-  commitGame('AccountSwitch', game.AccountSwitch)
+  game.account_switch = String(value)
+  commitGame('account_switch', game.account_switch)
 }
 
 
 const replayHint = computed(() =>
-  panel.groups.value.find(group => group.name === 'Run')?.hints.find(
+  panel.groups.value.find(group => group.name === 'run')?.hints.find(
     hint => hint.field === 'failure_replay_enabled'
   )
 )
@@ -164,16 +164,16 @@ const replayHint = computed(() =>
         <a-col :xs="24" :md="12">
           <a-form-item
             :label="t('scriptName')"
-            :help="fieldError('Info', 'Name')"
-            :validate-status="fieldError('Info', 'Name') ? 'error' : undefined"
+            :help="fieldError('info', 'name')"
+            :validate-status="fieldError('info', 'name') ? 'error' : undefined"
           >
             <a-input v-model:value="name" size="large" :disabled="disabled" @blur="commitName" />
           </a-form-item>
         </a-col>
         <a-col :xs="24" :md="12">
           <a-form-item
-            :help="fieldError('Info', 'RootPath')"
-            :validate-status="fieldError('Info', 'RootPath') ? 'error' : undefined"
+            :help="fieldError('info', 'root_path')"
+            :validate-status="fieldError('info', 'root_path') ? 'error' : undefined"
           >
             <template #label>
               <FieldLabelWithHint
@@ -210,7 +210,7 @@ const replayHint = computed(() =>
             <a-select
               v-bind="selectPopupProps"
               style="width: 100%"
-              :value="game.AccountSwitch"
+              :value="game.account_switch"
               :options="accountSwitchOptions"
               :disabled="disabled"
               @change="commitAccountSwitch"
@@ -239,10 +239,10 @@ const replayHint = computed(() =>
               />
             </template>
             <a-input
-              v-model:value="game.Arguments"
+              v-model:value="game.arguments"
               size="large"
               :placeholder="t('gameArgumentsPlaceholder')"
-              :disabled="disabled || !game.Enabled"
+              :disabled="disabled || !game.enabled"
               @blur="commitArguments"
               @press-enter="commitArguments"
             />
@@ -258,12 +258,12 @@ const replayHint = computed(() =>
               />
             </template>
             <a-input-number
-              v-model:value="game.WaitTime"
+              v-model:value="game.wait_time"
               :min="0"
               :max="9999"
               size="large"
               style="width: 100%"
-              :disabled="disabled || !game.Enabled"
+              :disabled="disabled || !game.enabled"
               @blur="commitWaitTime"
               @press-enter="commitWaitTime"
             />
@@ -274,29 +274,29 @@ const replayHint = computed(() =>
       <a-row :gutter="[24, 12]">
         <a-col :xs="24" :md="12">
           <SwitchTile
-            v-model:checked="game.Enabled"
+            v-model:checked="game.enabled"
             :title="t('enableGameConfiguration')"
             :description="t('enableGameConfigurationHint')"
             :disabled="disabled"
-            @change="commitGame('Enabled', $event)"
+            @change="commitGame('enabled', $event)"
           />
         </a-col>
         <a-col :xs="24" :md="12">
           <SwitchTile
-            v-model:checked="game.LaunchBeforeTask"
+            v-model:checked="game.launch_before_task"
             :title="t('launchGameBeforeTask')"
             :description="t('launchBeforeTaskHint')"
-            :disabled="disabled || !game.Enabled"
-            @change="commitGame('LaunchBeforeTask', $event)"
+            :disabled="disabled || !game.enabled"
+            @change="commitGame('launch_before_task', $event)"
           />
         </a-col>
         <a-col :xs="24" :md="12">
           <SwitchTile
-            v-model:checked="game.CloseOnFinish"
+            v-model:checked="game.close_on_finish"
             :title="t('closeGameOnFinish')"
             :description="t('closeGameOnFinishHint')"
             :disabled="disabled"
-            @change="commitGame('CloseOnFinish', $event)"
+            @change="commitGame('close_on_finish', $event)"
           />
         </a-col>
       </a-row>
@@ -309,46 +309,46 @@ const replayHint = computed(() =>
       :collapsible="isSetup"
     >
       <ScriptHardTimeoutField
-        v-model:value="limits.HardTimeLimit"
-        @save="commitRun('HardTimeLimit', limits.HardTimeLimit)"
+        v-model:value="limits.hard_time_limit"
+        @save="commitRun('hard_time_limit', limits.hard_time_limit)"
       />
       <a-row :gutter="24">
         <a-col :xs="24" :md="8">
           <ScriptRunLimitField
-            v-model="limits.ProxyTimesLimit"
+            v-model="limits.proxy_times_limit"
             kind="daily"
             :label="t('dailyLimit')"
             :hint="t('dailyLimitHint')"
             enhanced
-            @save="commitRun('ProxyTimesLimit', limits.ProxyTimesLimit)"
+            @save="commitRun('proxy_times_limit', limits.proxy_times_limit)"
           />
         </a-col>
         <a-col :xs="24" :md="8">
           <ScriptRunLimitField
-            v-model="limits.RunTimesLimit"
+            v-model="limits.run_times_limit"
             kind="retry"
             :label="t('retryLimit')"
             :hint="t('retryLimitHint')"
             enhanced
-            @save="commitRun('RunTimesLimit', limits.RunTimesLimit)"
+            @save="commitRun('run_times_limit', limits.run_times_limit)"
           />
         </a-col>
         <a-col :xs="24" :md="8">
           <ScriptRunLimitField
-            v-model="limits.RunTimeLimit"
+            v-model="limits.run_time_limit"
             kind="timeout"
             :label="t('runTimeout')"
             :hint="t('runTimeoutHint')"
             enhanced
-            @save="commitRun('RunTimeLimit', limits.RunTimeLimit)"
+            @save="commitRun('run_time_limit', limits.run_time_limit)"
           />
         </a-col>
       </a-row>
       <SwitchTile
         v-if="replayHint"
-        :checked="config.Run?.failure_replay_enabled === true"
-        :title="panel.t('script.config.Run.failure_replay_enabled.label')"
-        :description="panel.t('script.config.Run.failure_replay_enabled.tip')"
+        :checked="config.run?.failure_replay_enabled === true"
+        :title="panel.t('script.config.run.failure_replay_enabled.label')"
+        :description="panel.t('script.config.run.failure_replay_enabled.tip')"
         :disabled="disabled || !replayHint.editable"
         @change="commitRun('failure_replay_enabled', $event)"
       />
