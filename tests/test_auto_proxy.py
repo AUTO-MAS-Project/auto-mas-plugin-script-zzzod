@@ -67,10 +67,13 @@ async def test_report_renders_details_once(tmp_path, monkeypatch, status, mode):
     result = send.await_args.kwargs["report"].result
     assert result.count("邮件") == (mode != "关闭")
     assert result.count("🔋 剩余体力: 51") == (mode != "关闭")
-    assert result.count("【账号 A】") == (mode != "关闭")
+    assert result.count("账号 A") == 1
+    assert result.splitlines() == [
+        f"账号 A: {user.info.result}",
+        *expander.log_report.details_for(user),
+    ]
     assert run.info.result.count("邮件") == (status != "running" and mode != "关闭")
     assert result.count(reason) == 1
-    assert f"账号 A: {user.info.result}" in result
 
 
 @pytest.mark.parametrize(
@@ -415,6 +418,11 @@ async def test_worker_persists_result_or_restores_on_cancel(
         0 if cancel else len(users) - failed_count - (fault == "no-tasks")
     )
     assert result.uncompleted_count == (len(users) if cancel else failed_count)
+    if grouped and fault is None:
+        first, second = result.result.split("\n\n")
+        assert first.startswith(f"{users[0].name}: ")
+        assert "✅ 成功: Mail" in first
+        assert second == f"{users[1].name}: {users[1].info.result}"
     if fault in ("early-cancel", "capture-failed"):
         assert "⚠️ 节点采集不完整" in result.result
     if fault == "restore-failed":
