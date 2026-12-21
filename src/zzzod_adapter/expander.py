@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
+from uuid import UUID
 
 from auto_mas_core import TaskMode, UserExpander
 from auto_mas_core.devices.task import acquire_configured_device
@@ -12,7 +13,7 @@ from auto_mas_core.host.models_notification_report import TaskResultReport
 from auto_mas_core.host.models_schema import HistoryWrite
 from auto_mas_core.host.models_task import SessionSummary, TaskUserItem
 from auto_mas_core.host.utils import get_logger
-from auto_mas_core.log_flow import LogFlowTaskReport
+from auto_mas_core.log_flow import LogFlowTaskReport, ReportMode
 from auto_mas_core.services import wait_until_settled
 
 from .auto_proxy import ZzzOdAutoProxyWorker
@@ -31,6 +32,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
     async def prepare(self) -> None:
         self._started_at = datetime.now()
         self._shutdowns: list[Callable[[], Awaitable[None]]] = []
+        self._report_modes: dict[UUID, ReportMode] = {}
         self.log_report = (
             LogFlowTaskReport(self.script_info)
             if self.task_info.mode == TaskMode.AUTO_PROXY
@@ -52,13 +54,18 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                     or user.log_analysis.close_reason is not None
                 ):
                     continue
-                entry = self.resolve_user(user)
+                mode = self._report_modes.get(user.uid)
+                if mode is None and self.account_scope is None:
+                    # 未进入执行的本地账号仍可由持有配置的宿主补记。
+                    entry = self.resolve_user(user)
+                    if isinstance(entry, ZzzOdUserConfig):
+                        mode = entry.notify.push_log_mode
                 summary = SessionSummary(
                     reason="worker_error", nodes=(), detail="未能开始节点采集"
                 )
                 await user.record_log_analysis(summary)
-                if isinstance(entry, ZzzOdUserConfig):
-                    log_report.record(user, entry.notify.push_log_mode, summary)
+                if mode is not None:
+                    log_report.record(user, mode, summary)
             await log_report.send(
                 title=f"{now:%m-%d} | {name}的自动代理任务报告",
                 report=TaskResultReport.from_message(
@@ -78,10 +85,41 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         except Exception as error:
             logger.opt(exception=True).warning(f"推送代理结果失败：{error}")
 
+    def _remember_report_mode(self, user: TaskUserItem, entry) -> None:
+        # 只保留本轮报告所需的枚举，不让账号配置对象跨过租约。
+        if self.log_report is not None and isinstance(entry, ZzzOdUserConfig):
+            self._report_modes[user.uid] = entry.notify.push_log_mode
+
+    async def _dispatch_individual_users(self, users: tuple[TaskUserItem, ...]) -> None:
+        scope = self.account_scope
+        if scope is None or self.group_entries or self.log_report is None:
+            await super().dispatch_users(users)
+            return
+
+        @asynccontextmanager
+        async def remember_mode(user: TaskUserItem):
+            async with scope(user) as entry:
+                self._remember_report_mode(user, entry)
+                yield entry
+
+        # L3 取得账号后、准备设备前读取；即使未构造 worker 也能补记。
+        self.account_scope = remember_mode
+        try:
+            await super().dispatch_users(users)
+        finally:
+            self.account_scope = scope
+
     def can_run_user(self, entry):
-        return super().can_run_user(entry) and (
+        admitted = super().can_run_user(entry) and (
             self.task_info.mode != TaskMode.AUTO_PROXY or entry.info.remained_day != 0
         )
+        if admitted and isinstance(entry, ZzzOdUserConfig) and entry.is_locked:
+            # L3 检查已锁账号的准入后才准备设备，设备失败可能没有 worker。
+            index = self.script_info.current.index
+            user = self.script_info.users.get(index) if index is not None else None
+            if user is not None and user.info.user_id == str(entry.uid):
+                self._remember_report_mode(user, entry)
+        return admitted
 
     def build_worker(self, user, config, *, device=None):
         match self.task_info.mode:
@@ -90,6 +128,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
             case TaskMode.SCRIPT_VIEW:
                 return ZzzOdViewWorker(self, user, config, device=device)
             case TaskMode.AUTO_PROXY:
+                self._remember_report_mode(user, config)
                 defer_shutdown = (
                     self._shutdowns.append
                     if self.script_config.Game.AccountSwitch == "多实例切换"
@@ -106,7 +145,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
             self.task_info.mode != TaskMode.AUTO_PROXY
             or self.script_config.Game.AccountSwitch != "多实例切换"
         ):
-            await super().dispatch_users(users)
+            await self._dispatch_individual_users(users)
             return
 
         if self.account_group_scope is None:
@@ -115,9 +154,10 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         async with self.account_group_scope(users) as entries:
             self.group_entries = entries
             try:
-                await self._dispatch_instances(
-                    tuple(user for user in users if user.info.user_id in entries)
-                )
+                leased = tuple(user for user in users if user.info.user_id in entries)
+                for user in leased:
+                    self._remember_report_mode(user, entries[user.info.user_id])
+                await self._dispatch_instances(leased)
             finally:
                 self.group_entries = {}
 
@@ -133,7 +173,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
 
         if inject:
             await self._run_group(tuple(inject))
-        await super().dispatch_users(tuple(direct))
+        await self._dispatch_individual_users(tuple(direct))
         if self._shutdowns and all(user.status in ("完成", "跳过") for user in users):
             await self._shutdowns[0]()
 
@@ -174,6 +214,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                             user, status="跳过", reason="账号已禁用或剩余天数不足"
                         )
                     else:
+                        self._remember_report_mode(user, entry)
                         locked.append((user, entry))
                 else:
                     yield tuple(locked)

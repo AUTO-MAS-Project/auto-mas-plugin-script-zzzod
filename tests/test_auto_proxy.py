@@ -8,9 +8,13 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
-from auto_mas_core import GameEntry, History, Plugin
+from auto_mas_core import GameEntry, History, Plugin, UserExpander
 from auto_mas_core.host.config import ConfigCollection, config_manager
-from auto_mas_core.host.models_task import TaskItem, TaskScriptItem, TaskUserItem
+from auto_mas_core.host.models_task import (
+    TaskItem,
+    TaskScriptItem,
+    TaskUserItem,
+)
 
 from zzzod_adapter import auto_proxy
 from zzzod_adapter.config import ZzzOdConfig, ZzzOdUserConfig
@@ -441,3 +445,151 @@ async def test_worker_persists_result_or_restores_on_cancel(
             assert account.info.remained_day == 2
     if not cancel and not failed_count:
         assert accounts[0].Data.LauncherLastGood == "集成"
+
+
+@pytest.mark.parametrize("route", ["desktop", "single_lease", "group_lease"])
+@pytest.mark.parametrize("status", ["异常", "已取消"])
+@pytest.mark.parametrize("mode", ["逐条", "汇总", "关闭"])
+async def test_missing_node_report_uses_run_account_mode(
+    tmp_path, monkeypatch, route, status, mode
+):
+    monkeypatch.chdir(tmp_path)
+    scripts = ConfigCollection.build([ZzzOdConfig])
+    await scripts.activate()
+    sid = scripts.add(
+        ZzzOdConfig,
+        payload={
+            "Game": {
+                "AccountSwitch": "多实例切换"
+                if route == "group_lease"
+                else "单实例切换"
+            }
+        },
+    )
+    await scripts.commit()
+    script = scripts[sid]
+    uid = script.users.add(
+        ZzzOdUserConfig,
+        payload={"info": {"mode": "independent"}, "notify": {"push_log_mode": mode}},
+    )
+    await script.users.commit()
+    entry = script.users[uid]
+    task = TaskItem()
+    await task.activate()
+    rid = task.scripts.add(TaskScriptItem, payload={"info": {"script_id": str(sid)}})
+    await task.scripts.commit()
+    run = task.scripts[rid]
+    urid = run.users.add(
+        TaskUserItem, payload={"info": {"user_id": str(uid), "name": "账号 A"}}
+    )
+    await run.users.commit()
+    user = run.users[urid]
+    expander = ZzzOdExpander(run, script)
+    # 不启动真实 worker：复现租约到手后、日志尚未采集时的终态。
+    monkeypatch.setattr("zzzod_adapter.expander.ZzzOdAutoProxyWorker", Mock())
+
+    async def end_before_capture():
+        await user.set_state(status=status)
+
+    @asynccontextmanager
+    async def single_lease(requested):
+        assert requested is user
+        yield entry
+
+    @asynccontextmanager
+    async def group_lease(requested):
+        assert requested == (user,)
+        yield {str(uid): entry}
+
+    async def dispatch_one(self, users):
+        assert users == (user,)
+        if self.account_scope is None:
+            self.build_worker(user, entry)
+            await end_before_capture()
+        else:
+            async with self.account_scope(user):
+                await end_before_capture()
+
+    async def dispatch_group(users):
+        assert users == (user,)
+        await end_before_capture()
+
+    monkeypatch.setattr(UserExpander, "dispatch_users", dispatch_one)
+    if route == "single_lease":
+        expander.account_scope = single_lease
+    elif route == "group_lease":
+        expander.account_scope = single_lease
+        expander.account_group_scope = group_lease
+        monkeypatch.setattr(expander, "_dispatch_instances", dispatch_group)
+
+    report = AsyncMock()
+    monkeypatch.setattr("app.core.Notify.push_proxy_result", report)
+    await expander.prepare()
+    await expander.dispatch_users((user,))
+
+    # 两种租约都已退出。账号设置随后改变，不应影响已运行这一轮。
+    entry.notify.push_log_mode = "逐条" if mode == "关闭" else "关闭"
+    if route != "desktop":
+        monkeypatch.setattr(
+            expander, "resolve_user", Mock(side_effect=AssertionError("租约已释放"))
+        )
+    await expander.finish()
+    assert user.status == status
+    assert user.log_analysis.close_reason == "worker_error"
+    report.assert_awaited_once()
+    payload = report.await_args.kwargs["report"]
+    assert payload.result.count("⚠️ 节点采集不完整") == (mode != "关闭")
+
+
+async def test_device_failure_preserves_locked_report_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scripts = ConfigCollection.build([ZzzOdConfig])
+    await scripts.activate()
+    sid = scripts.add(ZzzOdConfig, payload={"Game": {"Enabled": True}})
+    await scripts.commit()
+    script = scripts[sid]
+    task = TaskItem()
+    await task.activate()
+    rid = task.scripts.add(TaskScriptItem, payload={"info": {"script_id": str(sid)}})
+    await task.scripts.commit()
+    run = task.scripts[rid]
+    entries = []
+    users = []
+    for mode in ("汇总", "关闭"):
+        uid = script.users.add(
+            ZzzOdUserConfig,
+            payload={
+                "game": {"game_id": "-"},
+                "info": {"remained_day": 3},
+                "notify": {"push_log_mode": mode},
+            },
+        )
+        await script.users.commit()
+        entries.append(script.users[uid])
+        urid = run.users.add(TaskUserItem, payload={"info": {"user_id": str(uid)}})
+        await run.users.commit()
+        users.append(run.users[urid])
+
+    async def unavailable(entry, **_kwargs):
+        assert entry.is_locked
+        if entry is entries[1]:
+            assert not entries[0].is_locked
+            entries[0].notify.push_log_mode = "关闭"
+            await entries[0].commit()
+        raise ValueError("模拟设备不可用")
+
+    from app.task import user_expander as dispatch
+
+    monkeypatch.setattr(dispatch, "acquire_configured_device", unavailable)
+    monkeypatch.setattr(dispatch, "record_resource_failure", AsyncMock())
+    report = AsyncMock()
+    monkeypatch.setattr("app.core.Notify.push_proxy_result", report)
+    expander = ZzzOdExpander(run, script)
+    await expander.prepare()
+    await expander.dispatch_users(tuple(users))
+    await expander.finish()
+
+    assert [user.status for user in users] == ["异常", "异常"]
+    assert entries[0].notify.push_log_mode == "关闭"
+    report.assert_awaited_once()
+    assert report.await_args.kwargs["report"].result.count("⚠️ 节点采集不完整") == 1
