@@ -4,10 +4,72 @@ import asyncio
 from datetime import datetime, timedelta
 
 import pytest
-from auto_mas_core.log_flow import FileInput, LogMonitor, analyze_logs
+from auto_mas_core.log_flow import FileInput, LogMonitor, NodeAttribute, analyze_logs
 
 from zzzod_adapter.auto_proxy import _LogCursor
 from zzzod_adapter.log_nodes import DECLARATION, ZzzOdNodes
+
+
+async def _capture_nodes(path, lines):
+    path.touch()
+    source = await FileInput(path=str(path)).capture_start()
+    async with analyze_logs(DECLARATION, file=source) as flow:
+        with path.open("a", encoding="utf-8") as stream:
+            stream.write(lines)
+    assert flow.result is not None and flow.result.complete
+    return flow.result.nodes
+
+
+async def test_monthly_days_single_slot_and_retry_preview(tmp_path):
+    path = tmp_path / "one-dragon.log"
+    started = datetime(2026, 12, 1, 8)
+    nodes = ZzzOdNodes(())
+    first = await _capture_nodes(
+        path,
+        "[08:01:15.123] [app.py 314] [INFO]: 资产记录：月卡剩余 18 天\n"
+        "资产记录：月卡剩余天数识别失败\n"
+        "活动记录：月卡剩余 30 天\n",
+    )
+    assert len(first) == 1
+    nodes.record_attempt(first, (101,), started_at=started)
+    (original,) = nodes.for_account({101: ""})
+    assert original.node_type == "月卡剩余天数"
+    assert original.status == "info"
+    assert original.text == "📅 月卡剩余: 18 天"
+    event = started.replace(minute=1, second=15, microsecond=123000)
+    assert original.timestamp == event.timestamp()
+    assert original.revision == 1
+
+    retry = await _capture_nodes(path, "资产记录：月卡剩余 0 天\n")
+    preview = nodes.preview_attempt(retry, (101,), started_at=started)
+    (updated,) = preview.for_account({101: ""})
+    assert updated.node_id == original.node_id == "zzzod/101/monthly_days"
+    assert updated.revision == 2
+    assert updated.text == "📅 月卡剩余: 0 天"
+    assert updated.attributes == (NodeAttribute(key="monthly_days", value=0),)
+    assert nodes.for_account({101: ""}) == (original,)
+    nodes.record_attempt(retry, (101,), started_at=started)
+    assert nodes.for_account({101: ""}) == (updated,)
+
+
+async def test_monthly_days_stay_with_selected_slots_in_preview(tmp_path):
+    started = datetime(2026, 12, 1, 8)
+    nodes = ZzzOdNodes(())
+    captured = await _capture_nodes(
+        tmp_path / "one-dragon.log",
+        "资产记录：月卡剩余 9 天\n"
+        "开始加载实例配置 101\n资产记录：月卡剩余 18 天\n"
+        "开始加载实例配置 102\n资产记录：月卡剩余 3 天\n"
+        "开始加载实例配置 999\n资产记录：月卡剩余 22 天\n",
+    )
+    nodes.record_attempt(captured, (101, 102), started_at=started)
+    preview = nodes.preview_attempt((), (101, 102), started_at=started)
+    result = preview.for_account({101: "A", 102: "B"})
+    assert [(n.node_id, n.revision, n.text) for n in result] == [
+        ("zzzod/101/monthly_days", 1, "【A】📅 月卡剩余: 18 天"),
+        ("zzzod/102/monthly_days", 1, "【B】📅 月卡剩余: 3 天"),
+    ]
+    assert nodes.for_account({999: ""}) == ()
 
 
 @pytest.mark.parametrize("replacement", ("append", "rotate", "truncate"))
