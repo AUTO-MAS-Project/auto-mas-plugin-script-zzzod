@@ -47,7 +47,13 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         users = tuple(self.script_info.users.values())
         now = datetime.now()
         name = self.script_info.info.name
-        result = self.script_info.info.result
+        # 任务进入终态后，托管摘要已含节点明细。这里只拼账号状态，由 LogFlow 统一追加明细。
+        result = (
+            "\n".join(
+                f"{user.info.name or user.uid}: {user.info.result}" for user in users
+            )
+            or "用户未加载"
+        )
         try:
             for user in users:
                 if (
