@@ -19,6 +19,7 @@ from auto_mas_core.services import wait_until_settled
 from .auto_proxy import ZzzOdAutoProxyWorker
 from .config import ZzzOdConfig, ZzzOdUserConfig
 from .gui_session import ZzzOdConfigWorker, ZzzOdViewWorker
+from .history import save_batch_history
 
 logger = get_logger("ZZZ-OD 调度器")
 
@@ -58,7 +59,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                     # 未进入执行的本地账号仍可由持有配置的宿主补记。
                     entry = self.resolve_user(user)
                     if isinstance(entry, ZzzOdUserConfig):
-                        mode = entry.Notify.PushLogMode
+                        mode = entry.notify.push_log_mode
                 summary = SessionSummary(
                     reason="worker_error", nodes=(), detail="未能开始节点采集"
                 )
@@ -87,7 +88,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
     def _remember_report_mode(self, user: TaskUserItem, entry) -> None:
         # 只保留本轮报告所需的枚举，不让账号配置对象跨过租约。
         if self.log_report is not None and isinstance(entry, ZzzOdUserConfig):
-            self._report_modes[user.uid] = entry.Notify.PushLogMode
+            self._report_modes[user.uid] = entry.notify.push_log_mode
 
     async def _dispatch_individual_users(self, users: tuple[TaskUserItem, ...]) -> None:
         scope = self.account_scope
@@ -110,7 +111,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
 
     def can_run_user(self, entry):
         admitted = super().can_run_user(entry) and (
-            self.task_info.mode != TaskMode.AUTO_PROXY or entry.Info.RemainedDay != 0
+            self.task_info.mode != TaskMode.AUTO_PROXY or entry.info.remained_day != 0
         )
         if admitted and isinstance(entry, ZzzOdUserConfig) and entry.is_locked:
             # L3 检查已锁账号的准入后才准备设备，设备失败可能没有 worker。
@@ -165,7 +166,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         direct = []
         for user in users:
             entry = self.resolve_user(user)
-            if isinstance(entry, ZzzOdUserConfig) and entry.Info.Base != "native":
+            if isinstance(entry, ZzzOdUserConfig) and entry.info.mode != "native":
                 inject.append(user)
             else:
                 direct.append(user)
@@ -289,25 +290,20 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 if user.status in ("等待", "运行"):
                     await self.record_user_state(user, status="异常", reason=str(error))
                     if not prepared:
-                        try:
-                            await self.history.save_user_history(
-                                [
-                                    HistoryWrite(
-                                        time=datetime.now().astimezone(),
-                                        username=user.info.name,
-                                        script_name=self.script_info.info.name,
-                                        status="error",
-                                        message=f"账号游戏资源准备失败，未进入一条龙批次：{error}",
-                                        logs=self.script_info.current.log + str(error),
-                                    )
-                                ],
-                                script=self.script_info,
-                                user=user,
-                                log_warning=logger.warning,
-                                collect_attachments=False,
-                            )
-                        except Exception as failure:
-                            logger.warning(f"资源准备失败历史保存失败：{failure}")
+                        await save_batch_history(
+                            self,
+                            user,
+                            [
+                                HistoryWrite(
+                                    time=datetime.now().astimezone(),
+                                    username=user.info.name,
+                                    script_name=self.script_info.info.name,
+                                    status="error",
+                                    message=f"账号游戏资源准备失败，未进入一条龙批次：{error}",
+                                    logs=self.script_info.current.log + str(error),
+                                )
+                            ],
+                        )
         finally:
             if ticket is not None:
                 await wait_until_settled(

@@ -147,6 +147,12 @@ function commitAccountSwitch(value: unknown) {
   commitGame('AccountSwitch', game.AccountSwitch)
 }
 
+
+const replayHint = computed(() =>
+  panel.groups.value.find(group => group.name === 'Run')?.hints.find(
+    hint => hint.field === 'failure_replay_enabled'
+  )
+)
 </script>
 
 <template>
@@ -338,6 +344,14 @@ function commitAccountSwitch(value: unknown) {
           />
         </a-col>
       </a-row>
+      <SwitchTile
+        v-if="replayHint"
+        :checked="config.Run?.failure_replay_enabled === true"
+        :title="panel.t('script.config.Run.failure_replay_enabled.label')"
+        :description="panel.t('script.config.Run.failure_replay_enabled.tip')"
+        :disabled="disabled || !replayHint.editable"
+        @change="commitRun('failure_replay_enabled', $event)"
+      />
     </SectionCard>
 
     <SlotManager v-if="!isSetup" :panel="panel" />

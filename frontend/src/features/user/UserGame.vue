@@ -27,11 +27,11 @@ const languages = computed(() =>
 )
 const isBilibili = computed(() => String(config.value.Game?.GameRegion ?? '') === 'cn_b')
 
-const accountDraft = ref(String(config.value.Info?.Id ?? ''))
-const passwordDraft = ref(String(config.value.Info?.Password ?? ''))
+const accountDraft = ref(String(config.value.info?.id ?? ''))
+const passwordDraft = ref(String(config.value.info?.password ?? ''))
 
 watch(
-  () => [config.value.Info?.Id ?? '', config.value.Info?.Password ?? ''],
+  () => [config.value.info?.id ?? '', config.value.info?.password ?? ''],
   ([nextAccount, nextPassword]) => {
     accountDraft.value = String(nextAccount)
     passwordDraft.value = String(nextPassword)
@@ -46,19 +46,19 @@ function persist(field: string, value: Value) {
 }
 
 function commitAccount() {
-  if (accountDraft.value === String(config.value.Info?.Id ?? '')) return
+  if (accountDraft.value === String(config.value.info?.id ?? '')) return
   const value = accountDraft.value
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'Info', field: 'Id', value: value }], 'commit')
+    const result = await panel.saveConfig([{ group: 'info', field: 'id', value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
 
 function commitPassword() {
-  if (passwordDraft.value === String(config.value.Info?.Password ?? '')) return
+  if (passwordDraft.value === String(config.value.info?.password ?? '')) return
   const value = passwordDraft.value
   void run(async () => {
-    const result = await panel.saveConfig([{ group: 'Info', field: 'Password', value: value }], 'commit')
+    const result = await panel.saveConfig([{ group: 'info', field: 'password', value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
@@ -91,8 +91,8 @@ function commitPassword() {
   <a-row :gutter="24">
     <a-col :xs="24" :md="12">
       <a-form-item
-        :validate-status="fieldError('Info', 'Id') ? 'error' : undefined"
-        :help="fieldError('Info', 'Id')"
+        :validate-status="fieldError('info', 'id') ? 'error' : undefined"
+        :help="fieldError('info', 'id')"
       >
         <template #label>
           <FieldLabelWithHint :text="t('account')" :hint="t('accountHint')" variant="form" />
@@ -110,8 +110,8 @@ function commitPassword() {
     </a-col>
     <a-col :xs="24" :md="12">
       <a-form-item
-        :validate-status="fieldError('Info', 'Password') ? 'error' : undefined"
-        :help="fieldError('Info', 'Password')"
+        :validate-status="fieldError('info', 'password') ? 'error' : undefined"
+        :help="fieldError('info', 'password')"
       >
         <template #label>
           <FieldLabelWithHint :text="t('password')" :hint="t('passwordHint')" variant="form" />

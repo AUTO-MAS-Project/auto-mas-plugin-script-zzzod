@@ -21,6 +21,9 @@ async def test_group_resource_failure_uses_history_session(monkeypatch):
         commit=AsyncMock(),
     )
     expander.task_info = SimpleNamespace(uid=uuid4())
+    from zzzod_adapter import history
+
+    monkeypatch.setattr(history, "is_worker", lambda: True)
     expander.history = SimpleNamespace(save_user_history=AsyncMock())
 
     async def state(user, *, status, reason):

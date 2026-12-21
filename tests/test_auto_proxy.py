@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
-from auto_mas_core import GameEntry, UserExpander
+from auto_mas_core import GameEntry, History, Plugin, UserExpander
 from auto_mas_core.host.config import ConfigCollection, config_manager
 from auto_mas_core.host.models_task import (
     TaskItem,
@@ -91,7 +91,7 @@ async def test_worker_persists_result_or_restores_on_cancel(
                 "CloseOnFinish": False,
                 "AccountSwitch": "多实例切换" if grouped else "单实例切换",
             },
-            "Run": {"RunTimesLimit": 1},
+            "Run": {"RunTimesLimit": 1, "failure_replay_enabled": True},
         },
     )
     await scripts.commit()
@@ -143,13 +143,23 @@ async def test_worker_persists_result_or_restores_on_cancel(
         )
         await script.users.commit()
         accounts.append(script.users[uid])
-        urid = run.users.add(TaskUserItem, payload={"info": {"user_id": str(uid)}})
+        urid = run.users.add(
+            TaskUserItem,
+            payload={"info": {"user_id": str(uid), "name": f"Account{index}"}},
+        )
         await run.users.commit()
         users.append(run.users[urid])
 
     expander = ZzzOdExpander(run, script)
-    expander.history = SimpleNamespace(
-        begin_user_history_capture=Mock(), save_user_history=AsyncMock()
+    monkeypatch.setattr(History, "record", AsyncMock())
+    replay = AsyncMock(
+        return_value=SimpleNamespace(path=tmp_path / "replay.mp4", archive_mode="copy")
+    )
+    lookup = Plugin.services.get
+    monkeypatch.setattr(
+        Plugin.services,
+        "get",
+        lambda key, *args: replay if key == "obs.save_replay" else lookup(key, *args),
     )
     ready = asyncio.Event()
     publishing = asyncio.Event()
@@ -381,9 +391,19 @@ async def test_worker_persists_result_or_restores_on_cancel(
     )
     assert launched_slots == expected_launches
     assert shutdown.await_count == int(split_targets and not fail_second)
-    assert expander.history.save_user_history.await_count == (
-        1 if cancel or excluded_second else len(users)
-    )
+    records = [call.args[0] for call in History.record.await_args_list]
+    recorded = [record.username for record in records]
+    if fail_second:
+        replay.assert_awaited_once_with()
+        assert [
+            (record.username, item.role)
+            for record in records
+            for item in record.attachments
+        ] == [(users[1].name, "failure_replay")]
+    elif cancel or fault is None:
+        replay.assert_not_awaited()
+    expected_users = users[:1] if cancel or excluded_second else users
+    assert sorted(recorded) == sorted(user.name for user in expected_users)
     for i, (user, account) in enumerate(zip(users, accounts, strict=True)):
         if i == 1 and excluded_second:
             assert not user.log_analysis.nodes
@@ -409,7 +429,7 @@ async def test_worker_persists_result_or_restores_on_cancel(
         if cancel:
             assert user.status == "已取消"
             assert account.Data.ProxyTimes == 0
-            assert account.Info.RemainedDay == 3
+            assert account.info.remained_day == 3
         elif (i == 1 and (fail_second or fault == "group-restore-failed")) or fault in (
             "restore-failed",
             "view-restore-failed",
@@ -417,12 +437,12 @@ async def test_worker_persists_result_or_restores_on_cancel(
         ):
             assert user.status == "异常"
             assert account.Data.ProxyTimes == 0
-            assert account.Info.RemainedDay == 3
+            assert account.info.remained_day == 3
             assert account.Data.LastProxyStatus == "失败"
         else:
             assert user.status == "完成"
             assert account.Data.ProxyTimes == 1
-            assert account.Info.RemainedDay == 2
+            assert account.info.remained_day == 2
     if not cancel and not failed_count:
         assert accounts[0].Data.LauncherLastGood == "集成"
 
@@ -450,7 +470,7 @@ async def test_missing_node_report_uses_run_account_mode(
     script = scripts[sid]
     uid = script.users.add(
         ZzzOdUserConfig,
-        payload={"Info": {"Base": "independent"}, "Notify": {"PushLogMode": mode}},
+        payload={"info": {"mode": "independent"}, "notify": {"push_log_mode": mode}},
     )
     await script.users.commit()
     entry = script.users[uid]
@@ -508,7 +528,7 @@ async def test_missing_node_report_uses_run_account_mode(
     await expander.dispatch_users((user,))
 
     # 两种租约都已退出。账号设置随后改变，不应影响已运行这一轮。
-    entry.Notify.PushLogMode = "逐条" if mode == "关闭" else "关闭"
+    entry.notify.push_log_mode = "逐条" if mode == "关闭" else "关闭"
     if route != "desktop":
         monkeypatch.setattr(
             expander, "resolve_user", Mock(side_effect=AssertionError("租约已释放"))
@@ -540,8 +560,8 @@ async def test_device_failure_preserves_locked_report_mode(tmp_path, monkeypatch
             ZzzOdUserConfig,
             payload={
                 "game": {"game_id": "-"},
-                "Info": {"RemainedDay": 3},
-                "Notify": {"PushLogMode": mode},
+                "info": {"remained_day": 3},
+                "notify": {"push_log_mode": mode},
             },
         )
         await script.users.commit()
@@ -554,7 +574,7 @@ async def test_device_failure_preserves_locked_report_mode(tmp_path, monkeypatch
         assert entry.is_locked
         if entry is entries[1]:
             assert not entries[0].is_locked
-            entries[0].Notify.PushLogMode = "关闭"
+            entries[0].notify.push_log_mode = "关闭"
             await entries[0].commit()
         raise ValueError("模拟设备不可用")
 
@@ -570,6 +590,6 @@ async def test_device_failure_preserves_locked_report_mode(tmp_path, monkeypatch
     await expander.finish()
 
     assert [user.status for user in users] == ["异常", "异常"]
-    assert entries[0].Notify.PushLogMode == "关闭"
+    assert entries[0].notify.push_log_mode == "关闭"
     report.assert_awaited_once()
     assert report.await_args.kwargs["report"].result.count("⚠️ 节点采集不完整") == 1

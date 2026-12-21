@@ -67,6 +67,7 @@ from auto_mas_core.host.utils_common_process_runner import create_subprocess
 from auto_mas_core.log_flow import LogAnalysis, LogMonitor, analyze_logs
 
 from .config import ZzzOdUserConfig
+from .history import FailureReplay, save_batch_history, save_history
 from .launchers import (
     _ZZZOD_LAUNCHER_BOOK,
     _other_launcher_label,
@@ -433,6 +434,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
     ):
         super().__init__(expander, user, config, device=device)
         self.script_config = expander.script_config
+        self._replay = FailureReplay()
         self._used_slots = expander.used_slots
         self._account_configs = (
             self.script_config.users
@@ -582,14 +584,14 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         for user_item in self._task_users:
             uid = uuid.UUID(user_item.user_id)
             cfg = self._account_configs[uid]
-            if not cfg.Info.Status:
+            if not cfg.info.enabled:
                 continue
             if user_uses_native_base(cfg):
                 logger.warning(
                     f"账号 {user_item.name} 为原生来源配置, 不参与注入运行（原生裸跑由调度单独分派）"
                 )
                 continue
-            if cfg.Info.RemainedDay == 0:
+            if cfg.info.remained_day == 0:
                 await user_item.set_state(status="跳过")
                 continue
             if limit != 0 and cfg.Data.ProxyTimes >= limit:
@@ -610,8 +612,8 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             guarded: list[tuple[TaskUserItem, ZzzOdUserConfig, list[dict]]] = []
             for user_item, cfg, apps in candidates:
                 if (
-                    str(cfg.Info.Id or "").strip()
-                    and str(cfg.Info.Password or "").strip()
+                    str(cfg.info.id or "").strip()
+                    and str(cfg.info.password or "").strip()
                 ):
                     guarded.append((user_item, cfg, apps))
                     continue
@@ -735,11 +737,11 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         force_login = False
         if len(slots) == 1:
             first_user = next(iter(self._slot_users.values()))[1]
-            force_login = bool(str(first_user.Info.Id or "").strip())
+            force_login = bool(str(first_user.info.id or "").strip())
 
         write_instance_view(
             self.script_root_path,
-            [(slot, f"MAS-{self._slot_users[slot][1].Info.Name}") for slot, _ in slots],
+            [(slot, f"MAS-{self._slot_users[slot][1].info.name}") for slot, _ in slots],
             active_idx=slots[0][0],
             instance_run=INSTANCE_RUN_ALL if len(slots) > 1 else INSTANCE_RUN_CURRENT,
             force_login=force_login,
@@ -788,9 +790,9 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if self.base in (CONFIG_BASE_SHARED, CONFIG_BASE_INDEPENDENT):
             # 同托管账号名唯一（绑定槽名与统计都依赖名字区分）
             names = [
-                str(cfg.Info.Name or "").strip()
+                str(cfg.info.name or "").strip()
                 for cfg in self._account_configs.values()
-                if cfg.Info.Status
+                if cfg.info.enabled
             ]
             duplicates = sorted({n for n in names if names.count(n) > 1})
             if duplicates:
@@ -810,7 +812,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 ):
                     await self.cur_user_item.set_state(status="跳过")
                     return "今日代理次数已达上限, 跳过该账号"
-                if self.cur_user_config.Info.RemainedDay == 0:
+                if self.cur_user_config.info.remained_day == 0:
                     await self.cur_user_item.set_state(status="跳过")
                     return "账号剩余天数为 0, 跳过该账号"
         else:
@@ -1000,7 +1002,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
 
         # 启动器选择：原生来源/用户统一按配置——自动=优先上次成功项，原始/集成=固定
         # 对应项（未安装回退可用项）；原生来源默认「自动」时行为等同原强绑定默认顺序
-        self._launcher_mode = str(self.cur_user_config.Info.LauncherMode or "自动")
+        self._launcher_mode = str(self.cur_user_config.info.launcher_mode or "自动")
         self.launcher_exe_path, self._launcher_label = resolve_launcher(
             self.script_root_path,
             self._launcher_mode,
@@ -1011,6 +1013,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             if self.run_complete:
                 break
             begin_attempt(self, i + 1)
+            self._replay.started = False
             logger.info(
                 f"账号 {self.cur_user_item.name} - 尝试次数: {i + 1}/{run_limit}"
             )
@@ -1135,7 +1138,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 f"账号 {self.cur_user_item.name} - ZZZ-OD 代理异常: {failure_reason}"
             )
             await self.script_info.set_log(f"{failure_reason}\n正在中止相关程序")
-            await self.kill_managed_process(kill_game=self._mas_should_close_game())
+            async with self._replay_before_stop(
+                final=i + 1 == run_limit or self._all_failures_futile(log)
+            ):
+                await self.kill_managed_process(kill_game=self._mas_should_close_game())
             try:
                 await Notify.send_notice(
                     LocalNotice(
@@ -1217,6 +1223,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 target_process=ProcessInfo(name=path.name, exe=str(path), cmdline=None),
                 elevated=True,
             )
+            self._replay.started = True
             await asyncio.sleep(1)
             point(self, "run")
             self._last_log_progress = (None, time.monotonic())
@@ -1330,7 +1337,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 result = replace(summary, nodes=log_nodes.for_account(target.slots))
                 await target.run.record_log_analysis(result)
                 if report is not None:
-                    report.record(target.run, target.entry.Notify.PushLogMode, result)
+                    report.record(target.run, target.entry.notify.push_log_mode, result)
             except Exception as error:
                 logger.opt(exception=True).warning(f"提交一条龙节点详情失败：{error}")
 
@@ -1591,8 +1598,8 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         """代理成功的数据写回三步（单实例与多实例路径共用）：
         首次代理扣剩余天数 → 累计次数 → 落「成功」状态。"""
 
-        if cfg.Data.ProxyTimes == 0 and cfg.Info.RemainedDay != -1:
-            cfg.Info.RemainedDay = cfg.Info.RemainedDay - 1
+        if cfg.Data.ProxyTimes == 0 and cfg.info.remained_day != -1:
+            cfg.info.remained_day = cfg.info.remained_day - 1
             await cfg.commit()
         cfg.Data.ProxyTimes = cfg.Data.ProxyTimes + 1
         await cfg.commit()
@@ -1770,29 +1777,33 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             finally:
                 self._installation.close()
 
+    def _replay_owner(self):
+        if not self._multi_ran:
+            return self.cur_user_item if len(self._task_users) == 1 else None
+        failed = [
+            user for user in self._history_users.values() if user.status == "异常"
+        ]
+        return failed[0] if len(failed) == 1 else None
+
+    def _replay_before_stop(self, *, final: bool = True):
+        return self._replay.before_stop(
+            failed=final
+            and self._replay.started
+            and not self.run_complete
+            and not self.cancelled
+            and self.script_config.Run.failure_replay_enabled,
+            owner=self._replay_owner(),
+        )
+
     async def _finish_run(self) -> None:
-        if self._multi_ran:
-            for user in self._history_users.values():
-                self.expander.history.begin_user_history_capture(
-                    self.script_info,
-                    user,
-                    failed=user.status == "异常" and not self.cancelled,
-                )
-        else:
-            self.expander.history.begin_user_history_capture(
-                self.script_info,
-                self.cur_user_item,
-                failed=bool(self.cur_user_item.log_record)
-                and not self.run_complete
-                and not self.cancelled,
-            )
 
         # 结束时先清理进程与监控（正常结束/失败/超时/手动中止都走这里——
         # wait_for_finalizer_on_cancel 保证手动停止也会完整收尾）
         if self.log_monitor is not None:
             with suppress(Exception):
                 await self.log_monitor.stop()
-        await self.kill_managed_process(kill_game=self._mas_should_close_game())
+        async with self._replay_before_stop():
+            await self.kill_managed_process(kill_game=self._mas_should_close_game())
         await self._publish_log_nodes()
         group_slots = tuple(self._slot_users.items()) if self._multi_ran else ()
         restore_failed = await self._restore_injection()
@@ -1847,12 +1858,14 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
 
         if not self._multi_ran or self.cur_user_item.user_id in self._history_users:
             if history_records:
-                await self.expander.history.save_user_history(
-                    history_records,
-                    script=self.script_info,
-                    user=self.cur_user_item,
-                    log_warning=logger.opt(exception=True).warning,
-                )
+                if not self.cancelled and self._replay.owner is self.cur_user_item:
+                    self._replay.attach(history_records)
+                if self._grouped:
+                    await save_batch_history(
+                        self.expander, self.cur_user_item, history_records
+                    )
+                else:
+                    await save_history(history_records)
         # 一次上游运行可同时执行多个实例，各账号沿用自己已确认的每轮结论。
         for user in self._history_users.values():
             if user is self.cur_user_item:
@@ -1869,12 +1882,12 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 for started_at, item in user.iter_history_logs()
             ]
             if records:
-                await self.expander.history.save_user_history(
-                    records,
-                    script=self.script_info,
-                    user=user,
-                    log_warning=logger.opt(exception=True).warning,
-                )
+                if not self.cancelled and self._replay.owner is user:
+                    self._replay.attach(records)
+                if self._grouped:
+                    await save_batch_history(self.expander, user, records)
+                else:
+                    await save_history(records)
 
         if history_records:
             try:
@@ -1957,15 +1970,18 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
 
     async def run_user_scripts_before(self) -> None:
         self._user_scripts_started = True
-        if self.cur_user_config.Info.IfScriptBeforeTask:
+        if self.cur_user_config.info.if_script_before_task:
             await execute_script_task(
-                self.cur_user_config.Info.ScriptBeforeTask, "脚本前任务"
+                self.cur_user_config.info.script_before_task, "脚本前任务"
             )
 
     async def run_user_scripts_after(self) -> None:
-        if self._user_scripts_started and self.cur_user_config.Info.IfScriptAfterTask:
+        if (
+            self._user_scripts_started
+            and self.cur_user_config.info.if_script_after_task
+        ):
             await execute_script_task(
-                self.cur_user_config.Info.ScriptAfterTask, "脚本后任务"
+                self.cur_user_config.info.script_after_task, "脚本后任务"
             )
 
     def is_log_stalled(self, latest_time: datetime, *, minutes: int) -> bool:

@@ -37,7 +37,7 @@ def _used_slots(script: ScriptEntry, user_ids: frozenset[str]) -> set[int]:
 
 
 def _new_user_defaults() -> dict:
-    return {"Info": {"Base": "native", "IfQuickConfig": False}}
+    return {"info": {"mode": "native", "if_quick_config": False}}
 
 
 _user_defaults = (
@@ -49,6 +49,7 @@ _user_defaults = (
 
 class ZzzOdAdapter(ScriptAdapterPlugin):
     _removal: ZzzOdRemoval | None = None
+    wants = ("obs.save_replay",)
     script_type_key = "ZzzOd"
     api_router = _api
     decl = ScriptTypeDecl(

@@ -4,7 +4,7 @@ import pytest
 from app.config import ConfigCollection, config_manager
 from app.config.errors import ConfigAggregateError
 from app.core import Config, Plugin
-from app.core.plugin.adapters import ScriptAdapterRuntime
+from app.core.plugin.extensions import ScriptAdapterRuntime
 from app.models.config import PluginRecord
 from app.models.config.script import ScriptConfigCollection
 

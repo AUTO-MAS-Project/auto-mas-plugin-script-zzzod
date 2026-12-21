@@ -19,7 +19,7 @@ def test_user_field_patch_prefers_bound_game_path(monkeypatch, tmp_path, source)
     legacy_path = tmp_path / "legacy" / "ZenlessZoneZero.exe"
     bound_path = tmp_path / "bound" / "ZenlessZoneZero.exe"
     user = SimpleNamespace(
-        Info=SimpleNamespace(Id="", Password=""),
+        info=SimpleNamespace(id="", password=""),
         Game=SimpleNamespace(
             GamePath=legacy_path,
             GameRegion="",

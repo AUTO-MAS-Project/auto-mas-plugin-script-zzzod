@@ -61,7 +61,7 @@ def _mas_slot(ctx: _utils_config_restore.RestoreContext) -> int | None:
     """当前账号绑定的槽 idx；未绑定（<=0）返回 ``None``。"""
 
     _, user_cfg = _mas_user(ctx)
-    slot = int(user_cfg.Info.SlotIdx or -1)
+    slot = int(user_cfg.info.slot_idx or -1)
     return slot if slot > 0 else None
 
 

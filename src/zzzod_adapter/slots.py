@@ -97,7 +97,7 @@ def _allocated_slots(root: Path) -> dict[int, str | None]:
             slot = int(key)
         except (TypeError, ValueError):
             continue
-        # 超出 MAS_SLOT_MAX 的号不是 MAS 槽（脏值）：写进 Info.SlotIdx 会被
+        # 超出 MAS_SLOT_MAX 的号不是 MAS 槽（脏值）：写进 info.slot_idx 会被
         # RangeValidator 静默夹到上限，槽目录名与绑定号错位，一律当没有
         if slot <= 0 or slot > MAS_SLOT_MAX:
             continue
@@ -261,7 +261,7 @@ async def ensure_user_slot(
 ) -> int:
     """解析/分配用户的绑定实例槽（纯分配，不触碰注册表——注册表由合成视图提供）。
 
-    绑定下标存于账号配置 ``Info.SlotIdx``：有效 = 不与原生实例、其他 MAS
+    绑定下标存于账号配置 ``info.slot_idx``：有效 = 不与原生实例、其他 MAS
     用户已绑定槽冲突；无效则优先认领台账里属于本账号的高位段槽（见
     :func:`_reclaim_own_slot`，用于上次没跑完的中断现场），没有则分配最小
     空闲 idx（全局查重）并把绑定落回账号配置。槽目录持久保留（配队等复杂
@@ -277,13 +277,13 @@ async def ensure_user_slot(
 
     Args:
         root: 一条龙安装目录。
-        user_config: 账号配置对象（绑定号读写在 ``Info.SlotIdx``）。
+        user_config: 账号配置对象（绑定号读写在 ``info.slot_idx``）。
         used_idxs: 本次批量已分配的槽号集合，就地更新。
         script_id: 所属托管 ID，仅用于搬迁该脚本的 MAS 备份池；缺省跳过。
         owner_uid: 账号 uid，写进台账作为该槽的归属；缺省则归属未知。
     """
 
-    bound = int(user_config.Info.SlotIdx or -1)
+    bound = int(user_config.info.slot_idx or -1)
     native_idxs = {
         int(item.get("idx", -1))
         for item in list_instances(root)
@@ -308,7 +308,7 @@ async def ensure_user_slot(
             )
         )
         if taken:
-            user_name = str(user_config.Info.Name or "未知用户")
+            user_name = str(user_config.info.name or "未知用户")
             archive_taken_slot(
                 root,
                 bound,
@@ -318,7 +318,7 @@ async def ensure_user_slot(
                 _follow_mas_backups(script_id, bound, slot)
     used_idxs.add(slot)
     if slot != bound:
-        user_config.Info.SlotIdx = slot
+        user_config.info.slot_idx = slot
         await user_config.commit()
     _record_allocated_slot(root, slot, owner_uid)
     return slot
@@ -351,7 +351,7 @@ def collect_used_slot_idxs(
         for uid, cfg in script_config.users.items():
             if uid in excluded:
                 continue
-            bound = int(cfg.Info.SlotIdx or -1)
+            bound = int(cfg.info.slot_idx or -1)
             if bound > 0:
                 used.add(bound)
     return used
@@ -378,7 +378,7 @@ def collect_slot_owners(
             continue
         script_name = str(script_config.Info.Name or "")
         for uid, cfg in script_config.users.items():
-            bound = int(cfg.Info.SlotIdx or -1)
+            bound = int(cfg.info.slot_idx or -1)
             if bound <= 0:
                 continue
             owners.setdefault(bound, []).append(
@@ -386,8 +386,8 @@ def collect_slot_owners(
                     "scriptId": str(script_uid),
                     "userId": str(uid),
                     "scriptName": script_name,
-                    "userName": str(cfg.Info.Name or ""),
-                    "base": str(cfg.Info.Base or _utils_constants.BASE_INDEPENDENT),
+                    "userName": str(cfg.info.name or ""),
+                    "base": str(cfg.info.mode or _utils_constants.BASE_INDEPENDENT),
                 }
             )
     return owners

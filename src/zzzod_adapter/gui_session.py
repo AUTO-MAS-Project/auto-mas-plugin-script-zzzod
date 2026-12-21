@@ -82,7 +82,7 @@ class _GuiSession(ModeWorker):
         self.exe_path = find_launcher_exe(self.root_path)
         # 宿主从账号页打开配置会话时，原生来源沿用完整原生实例列表。
         if self.cur_user_config is None or (
-            not self.view_only and self.cur_user_config.Info.Base == "native"
+            not self.view_only and self.cur_user_config.info.mode == "native"
         ):
             self.cur_user_config = None
             idx = self.expander.context.params.get("instance_idx")
@@ -136,7 +136,7 @@ class _GuiSession(ModeWorker):
             self._session_slot = slot
             write_instance_view(
                 self.root_path,
-                [(slot, f"MAS-{self.cur_user_config.Info.Name}")],
+                [(slot, f"MAS-{self.cur_user_config.info.name}")],
                 active_idx=slot,
                 after_done=None
                 if self.view_only
@@ -228,10 +228,10 @@ class _GuiSession(ModeWorker):
         cfg.Game.BilibiliAccountName = account_fields.BilibiliAccountName
         await cfg.commit()
         if str(account.get("account") or "").strip():
-            cfg.Info.Id = str(account.get("account"))
+            cfg.info.id = str(account.get("account"))
             await cfg.commit()
         if str(account.get("password") or "").strip():
-            cfg.Info.Password = str(account.get("password"))
+            cfg.info.password = str(account.get("password"))
             await cfg.commit()
         # 启动参数：客观字段无条件回读（GUI 内改了 -use-d3d12 等也要同步回
         # MAS 字段，否则下次注入会被本页旧值覆盖）；缺失键合并上游默认值；
