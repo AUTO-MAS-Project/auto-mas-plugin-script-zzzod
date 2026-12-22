@@ -730,7 +730,11 @@ def get_task_app_jump(app_id: str) -> bool:
 
 
 def resolve_field_options(
-    root: Path, meta: dict[str, Any], config_dir: Path | None = None
+    root: Path,
+    meta: dict[str, Any],
+    config_dir: Path | None = None,
+    *,
+    for_panel: bool = False,
 ) -> list[dict]:
     """解析字段的选项列表：静态 ``options`` 在前，``source`` 动态选项在后。
 
@@ -739,15 +743,22 @@ def resolve_field_options(
     传入目标实例目录，缺省时无动态选项。
     """
 
+    # Only label options owned by this adapter. User-named presets, even ones
+    # with the exact same text as a built-in option, are opaque display data.
+    builtin = {"builtin": True} if for_panel else {}
+    static = [{**o, **builtin} for o in meta.get("options") or []]
     source = meta.get("source")
     if not source:
-        return [dict(o) for o in meta.get("options") or []]
+        return static
 
     if source == "predefined_teams":
         from .zzz_od_config import predefined_team_options
 
         return (
-            [dict(o) for o in predefined_team_options(config_dir)]
+            [
+                {**o, **(builtin if o["value"] == -1 else {})}
+                for o in predefined_team_options(config_dir)
+            ]
             if config_dir is not None
             else []
         )
@@ -786,7 +797,6 @@ def resolve_field_options(
     else:
         dynamic = []
 
-    static = [dict(o) for o in meta.get("options") or []]
     return static + dynamic
 
 

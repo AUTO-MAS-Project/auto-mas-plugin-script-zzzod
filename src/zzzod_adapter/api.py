@@ -218,6 +218,12 @@ class ZzzOdCatalogOut(OutBase):
     data: List[ZzzOdCatalogItemOut] = Field(..., description="任务目录")
 
 
+class ZzzOdAppConfigOption(ComboBoxItem):
+    builtin: bool = Field(
+        default=False, description="插件内置展示项；用户自定义选项原样显示"
+    )
+
+
 class ZzzOdAppConfigFieldOut(BaseModel):
     """任务级配置字段（元数据 + 当前值）
 
@@ -233,7 +239,9 @@ class ZzzOdAppConfigFieldOut(BaseModel):
     value: Optional[Any] = Field(
         default=None, description="当前值（plan_list 为计划列表）"
     )
-    options: List[ComboBoxItem] = Field(default_factory=list, description="可选项列表")
+    options: List[ZzzOdAppConfigOption] = Field(
+        default_factory=list, description="可选项列表"
+    )
     columns: Optional[List[Dict[str, Any]]] = Field(
         default=None,
         description="plan_list 行内字段元数据（field/title/type/options/showWhen；showWhen 为条件 dict 或条件列表，条件含 not 取反）",

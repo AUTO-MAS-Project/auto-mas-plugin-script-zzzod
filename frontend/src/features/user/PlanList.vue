@@ -4,7 +4,7 @@ import { computed } from 'vue'
 import draggable from 'vuedraggable'
 import { DeleteOutlined, PlusOutlined } from '@ant-design/icons-vue'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
-import { translatePanelLabel } from '../../shared/panelLabels'
+import { taskOptions, taskTitle, translatePanelLabel } from '../../shared/panelLabels'
 import type { Option, Value } from '../../shared/types'
 import type { Category, Plan, PlanColumn } from '../../shared/types'
 
@@ -37,7 +37,7 @@ const missionTypeOf = (plan: Plan) =>
   categoryOf(plan)?.mission_types.find(type => type.name === plan.mission_type_name)
 
 function optionsFor(column: PlanColumn, plan: Plan): Option[] | undefined {
-  if (column.type !== 'cascade') return column.options
+  if (column.type !== 'cascade') return taskOptions(panel, column.options ?? [])
   if (column.field === 'mission_type_name') {
     return (categoryOf(plan)?.mission_types ?? []).map(item => ({
       value: item.name,
@@ -107,7 +107,7 @@ function add() {
           </span>
           <div class="plan-fields">
             <div v-for="col in visibleColumns(plan)" :key="col.field" class="plan-field">
-              <span class="plan-field-label">{{ col.title }}</span>
+              <span class="plan-field-label">{{ taskTitle(panel, col.title) }}</span>
               <a-select
                 v-bind="selectPopupProps"
                 v-if="col.type !== 'number'"

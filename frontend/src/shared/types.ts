@@ -1,7 +1,7 @@
 import type { PluginPanelValue } from '@auto-mas/host'
 
 export type Value = PluginPanelValue
-export type Option = { label: string; value: string }
+export type Option = { label: string; value: string; builtin?: boolean }
 
 export type Instance = {
   idx: number
