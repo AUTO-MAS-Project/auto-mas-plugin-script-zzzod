@@ -874,7 +874,13 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             and self.script_config.game_options.launch_before_task
             else None
         )
-        game_path = str(client_executable_path(self.cur_user_config) or "").strip()
+        game_path = (
+            str(
+                client_executable_path(self.cur_user_config, device=self.device) or ""
+            ).strip()
+            if self.script_config.game_options.enabled
+            else ""
+        )
         self.game_exe_path = Path(game_path) if game_path else None
         self.wait_event = asyncio.Event()
 
@@ -1017,8 +1023,8 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         for i in range(run_limit):
             if self.run_complete:
                 break
+            self._replay = FailureReplay()
             begin_attempt(self, i + 1)
-            self._replay.started = False
             logger.info(
                 f"账号 {self.cur_user_item.name} - 尝试次数: {i + 1}/{run_limit}"
             )
@@ -1108,6 +1114,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 )
                 await self._judge_final(records_before, records_after, log)
 
+            # 只在本轮完成判定后确定归属，重试中断时不能沿用上一轮。
+            if not self.run_complete and not self._stop_launcher_for_logs:
+                self._replay.owner = self._replay_owner(log)
+                self._replay.started_at = self.log_start_time
             point(self, "run", state="succeeded" if self.run_complete else "failed")
             if self.run_complete:
                 # 终态成功（判定器设置）：统一为框架成功契约「Success!」
@@ -1782,13 +1792,15 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             finally:
                 self._installation.close()
 
-    def _replay_owner(self):
-        if not self._multi_ran:
-            return self.cur_user_item if len(self._task_users) == 1 else None
-        failed = [
-            user for user in self._history_users.values() if user.status == "异常"
-        ]
-        return failed[0] if len(failed) == 1 else None
+    def _replay_owner(self, log: str):
+        if not self._is_multi_account():
+            return self.cur_user_item
+        # 停止时画面属于最后加载的实例。缺少本轮实例证据时不猜测。
+        for line in reversed(log.splitlines()):
+            if match := INSTANCE_PATTERN.search(line):
+                target = self._slot_users.get(int(match.group(1)))
+                return target[0] if target and target[0].status == "异常" else None
+        return None
 
     def _replay_before_stop(self, *, final: bool = True):
         return self._replay.before_stop(
@@ -1797,7 +1809,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             and not self.run_complete
             and not self.cancelled
             and self.script_config.run.failure_replay_enabled,
-            owner=self._replay_owner(),
         )
 
     async def _finish_run(self) -> None:
@@ -2029,7 +2040,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
     def _mas_should_close_game(self) -> bool:
         """收尾/中止时由 MAS 结束游戏（任务结束后关闭游戏=是）。"""
 
-        return bool(self.script_config.game_options.close_on_finish)
+        options = self.script_config.game_options
+        return bool(
+            options.enabled and options.close_on_finish and self.device is not None
+        )
 
     async def _mas_launch_game_before_task(self) -> None:
         """MAS 接管启动游戏本体（启用游戏配置 + 任务前启动游戏时调用）。
@@ -2041,15 +2055,16 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if not isinstance(self.game_process_manager, ProcessManager):
             return
         await self._push_dispatch_log(f"正在检查游戏进程 ({_ZZZ_GAME_PROCESS})...")
-        if await has_process_window(_ZZZ_GAME_PROCESS):
-            logger.info("检测到游戏本体进程已在运行，跳过由 MAS 重复启动游戏")
-            await self._push_dispatch_log("检测到游戏已在运行，跳过启动")
-            await self._note_launch_arguments_skipped()
-            return
         if self.game_exe_path is None:
             raise RuntimeError(
                 "未配置游戏路径，请在脚本配置的游戏配置中选择游戏本体（ZenlessZoneZero.exe）"
             )
+        exe = str(self.game_exe_path)
+        if await has_process_window(_ZZZ_GAME_PROCESS, exe=exe):
+            logger.info("检测到游戏本体进程已在运行，跳过由 MAS 重复启动游戏")
+            await self._push_dispatch_log("检测到游戏已在运行，跳过启动")
+            await self._note_launch_arguments_skipped()
+            return
         await self._push_dispatch_log("正在由 MAS 启动游戏...")
         point(self, "start_game")
         await self.game_process_manager.open_process(
@@ -2062,7 +2077,9 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         await self._push_dispatch_log(
             f"等待游戏窗口就绪（最多 {wait_time or 60} 秒）..."
         )
-        await wait_process_window_ready(ProcessInfo(name=_ZZZ_GAME_PROCESS), wait_time)
+        await wait_process_window_ready(
+            ProcessInfo(name=_ZZZ_GAME_PROCESS, exe=exe), wait_time
+        )
         await self._push_dispatch_log("游戏启动完成")
 
     async def _note_launch_arguments_skipped(self) -> None:

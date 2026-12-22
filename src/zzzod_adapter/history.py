@@ -4,6 +4,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import Literal, Protocol
 
@@ -50,15 +51,15 @@ class FailureReplay:
 
     started: bool = False
     requested: bool = False
+    started_at: datetime | None = None
     owner: object | None = None
     attachment: HistoryAttachmentInput | None = None
 
     @asynccontextmanager
-    async def before_stop(
-        self, *, failed: bool, owner: object | None
-    ) -> AsyncIterator[None]:
+    async def before_stop(self, *, failed: bool) -> AsyncIterator[None]:
         if (
-            owner is None
+            self.owner is None
+            or self.started_at is None
             or not failed
             or not self.started
             or self.requested
@@ -66,7 +67,6 @@ class FailureReplay:
         ):
             yield
             return
-        self.owner = owner
         self.requested = True
         try:
             async with asyncio.TaskGroup() as tasks:
@@ -82,9 +82,13 @@ class FailureReplay:
             self.attachment = capture.result()
 
     def attach(self, records: list[HistoryWrite]) -> None:
-        if self.attachment is not None and records and records[-1].status == "error":
-            records[-1].attachments.append(self.attachment)
-            self.attachment = None
+        if self.attachment is None:
+            return
+        for record in records:
+            if record.time == self.started_at and record.status == "error":
+                record.attachments.append(self.attachment)
+                self.attachment = None
+                return
 
 
 async def save_history(records: list[HistoryWrite]) -> None:
