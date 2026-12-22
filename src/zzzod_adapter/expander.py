@@ -293,8 +293,27 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                             await self.record_user_state(
                                 user, status="异常", reason=str(error)
                             )
+                            # 分身宿主已为申请设备的领队写入历史并释放其租约。
+                            if user is not lead:
+                                await self._save_resource_failure(user, error)
                         continue
                     await self._run_bound_group(participants)
+
+    async def _save_resource_failure(self, user, error: Exception) -> None:
+        await save_batch_history(
+            self,
+            user,
+            [
+                HistoryWrite(
+                    time=datetime.now().astimezone(),
+                    username=user.info.name,
+                    script_name=self.script_info.info.name,
+                    status="error",
+                    message=f"账号游戏资源准备失败，未进入一条龙批次：{error}",
+                    logs=self.script_info.current.log + str(error),
+                )
+            ],
+        )
 
     async def _run_bound_group(
         self,
@@ -337,20 +356,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 if user.status in ("等待", "运行"):
                     await self.record_user_state(user, status="异常", reason=str(error))
                     if not prepared:
-                        await save_batch_history(
-                            self,
-                            user,
-                            [
-                                HistoryWrite(
-                                    time=datetime.now().astimezone(),
-                                    username=user.info.name,
-                                    script_name=self.script_info.info.name,
-                                    status="error",
-                                    message=f"账号游戏资源准备失败，未进入一条龙批次：{error}",
-                                    logs=self.script_info.current.log + str(error),
-                                )
-                            ],
-                        )
+                        await self._save_resource_failure(user, error)
         finally:
             if ticket is not None:
                 await wait_until_settled(

@@ -84,6 +84,9 @@ async def test_report_renders_details_once(tmp_path, monkeypatch, status, mode):
         (True, False, False, False, False, None),
         (True, True, False, False, False, None),
         (True, False, True, False, False, None),
+        (True, False, False, False, False, "fail-first"),
+        (True, False, True, False, False, "retry-timeout"),
+        (True, False, True, False, False, "retry-failure"),
         (True, False, True, True, False, None),
         (True, False, False, True, False, None),
         (True, False, False, True, "injected-shutdown", None),
@@ -110,6 +113,14 @@ async def test_worker_persists_result_or_restores_on_cancel(
     native_second,
     fault,
 ):
+    retry = fault in ("retry-timeout", "retry-failure")
+    if retry:
+        sleep = asyncio.sleep
+
+        async def skip_retry_delay(seconds):
+            await sleep(0 if seconds == 10 else seconds)
+
+        monkeypatch.setattr(asyncio, "sleep", skip_retry_delay)
     work_dir = tmp_path / "mas"
     work_dir.mkdir()
     monkeypatch.chdir(work_dir)
@@ -145,7 +156,7 @@ async def test_worker_persists_result_or_restores_on_cancel(
                 "CloseOnFinish": False,
                 "AccountSwitch": "多实例切换" if grouped else "单实例切换",
             },
-            "Run": {"RunTimesLimit": 1, "failure_replay_enabled": True},
+            "Run": {"RunTimesLimit": 2 if retry else 1, "failure_replay_enabled": True},
         },
     )
     await scripts.commit()
@@ -242,17 +253,20 @@ async def test_worker_persists_result_or_restores_on_cancel(
         if fault == "early-cancel":
             ready.set()
 
+    def failed(i):
+        return (fail_second and i == 1) or (fault == "fail-first" and i == 0)
+
     async def monitor(_path, started_at, _offset):
         nonlocal running
+        if fault == "retry-timeout" and len(launched_slots) == 2:
+            raise TimeoutError("重试监控中断")
         for i, directory in enumerate(slots):
             if int(directory.name) not in launched_slots[-1]:
                 continue
             if log_monitor.on_raw_line is not None:
                 log_monitor.on_raw_line(f"开始加载实例配置 {directory.name}")
                 if fault != "fatal-log":
-                    terminal = (
-                        "失败 返回状态 测试失败" if fail_second and i == 1 else "成功"
-                    )
+                    terminal = "失败 返回状态 测试失败" if failed(i) else "成功"
                     log_monitor.on_raw_line(f"指令[ Mail ] 执行{terminal}")
         if fault == "fatal-log":
             await log_callback(["运行应用 one_dragon 失败\n"], started_at)
@@ -262,10 +276,15 @@ async def test_worker_persists_result_or_restores_on_cancel(
                     continue
                 records = directory / "app_run_record"
                 records.mkdir(exist_ok=True)
-                status = 2 if fail_second and i == 1 else 1
+                status = 2 if failed(i) else 1
                 (records / "mail.yml").write_text(f"run_status: {status}\n")
             running = False
-            await log_callback(["completed\n"], started_at)
+            await log_callback(
+                [f"开始加载实例配置 {idx}\n" for idx in launched_slots[-1]]
+                + (["指令[ Mail ] 执行失败 返回状态 测试失败\n"] if retry else [])
+                + ["completed\n"],
+                started_at,
+            )
         ready.set()
 
     def monitor_factory(_time_range, _time_format, callback):
@@ -394,6 +413,19 @@ async def test_worker_persists_result_or_restores_on_cancel(
     finally:
         await expander.stop()
 
+    if fault == "retry-timeout":
+        assert len(launched_slots) == 2
+        replay.assert_not_awaited()
+        records = [call.args[0] for call in History.record.await_args_list]
+        # 宿主 on_crash 会另加一条异常日志，已判定的首轮历史仍应保留。
+        lead = [r for r in records if r.username == users[0].name]
+        assert lead[0].status == "success"
+        assert any(
+            r.status == "error" and "重试监控中断" in r.message for r in lead[1:]
+        )
+        assert [r.status for r in records if r.username == users[1].name] == ["error"]
+        assert not any(r.attachments for r in records)
+        return
     assert expander.error is None
     if grouped and not cancel:
         assert expander.script_info._plugin_has_admitted_user is True
@@ -406,6 +438,7 @@ async def test_worker_persists_result_or_restores_on_cancel(
         fail_second
         or fault
         in (
+            "fail-first",
             "restore-failed",
             "fatal-log",
             "missing-credentials",
@@ -433,7 +466,9 @@ async def test_worker_persists_result_or_restores_on_cancel(
     if restore_slots is not None:
         assert {call.args[1] for call in restore_slots.call_args_list} == {1001, 1002}
         assert "模拟实例列表还原失败" in result.result
-    if not cancel and fault != "capture-failed":
+    if fault == "fail-first":
+        assert "❌ 失败: Mail" in result.result
+    elif not cancel and fault != "capture-failed":
         assert "✅ 成功: Mail" in result.result
         assert "测试失败" not in result.result
         assert "【Account2】" not in result.result
@@ -450,6 +485,8 @@ async def test_worker_persists_result_or_restores_on_cancel(
             )
         ]
     )
+    if retry:
+        expected_launches *= 2
     assert launched_slots == expected_launches
     assert shutdown.await_count == int(split_targets and not fail_second)
     records = [call.args[0] for call in History.record.await_args_list]
@@ -461,9 +498,13 @@ async def test_worker_persists_result_or_restores_on_cancel(
             for record in records
             for item in record.attachments
         ] == [(users[1].name, "failure_replay")]
-    elif cancel or fault is None:
+    elif cancel or fault in (None, "fail-first"):
         replay.assert_not_awaited()
     expected_users = users[:1] if cancel or excluded_second else users
+    if retry:
+        expected_users = expected_users * 2
+        failures = [r for r in records if r.username == users[1].name]
+        assert [len(r.attachments) for r in failures] == [0, 1]
     assert sorted(recorded) == sorted(user.name for user in expected_users)
     for i, (user, account) in enumerate(zip(users, accounts, strict=True)):
         if i == 1 and excluded_second:
@@ -484,17 +525,22 @@ async def test_worker_persists_result_or_restores_on_cancel(
             []
             if incomplete
             else [("failed", "Mail（测试失败）")]
-            if fail_second and i == 1
+            if failed(i)
             else [("success", "Mail")]
         )
         if cancel:
             assert user.status == "已取消"
             assert account.data.proxy_times == 0
             assert account.info.remained_day == 3
-        elif (i == 1 and (fail_second or fault == "group-restore-failed")) or fault in (
-            "restore-failed",
-            "view-restore-failed",
-            "fatal-log",
+        elif (
+            failed(i)
+            or (i == 1 and fault == "group-restore-failed")
+            or fault
+            in (
+                "restore-failed",
+                "view-restore-failed",
+                "fatal-log",
+            )
         ):
             assert user.status == "异常"
             assert account.data.proxy_times == 0
@@ -654,3 +700,69 @@ async def test_device_failure_preserves_locked_report_mode(tmp_path, monkeypatch
     assert entries[0].notify.push_log_mode == "关闭"
     report.assert_awaited_once()
     assert report.await_args.kwargs["report"].result.count("⚠️ 节点采集不完整") == 1
+
+
+@pytest.mark.parametrize(
+    ("enabled", "device", "close", "expected"),
+    [
+        (False, object(), True, False),
+        (True, None, True, False),
+        (True, object(), False, False),
+        (True, object(), True, True),
+    ],
+)
+async def test_prepare_respects_device_and_management(
+    monkeypatch, tmp_path, enabled, device, close, expected
+):
+    worker = object.__new__(auto_proxy.ZzzOdAutoProxyWorker)
+    worker._skip_reason = ""
+    worker.device = device
+    worker.cur_user_config = object()
+    worker.script_config = SimpleNamespace(
+        game_options=SimpleNamespace(
+            enabled=enabled, launch_before_task=False, close_on_finish=close
+        ),
+        info=SimpleNamespace(root_path=None),
+    )
+    path = tmp_path / "game.exe"
+    resolve = Mock(return_value=path)
+    monkeypatch.setattr(auto_proxy, "client_executable_path", resolve)
+    assert worker._mas_should_close_game() is expected
+    missing = enabled and close and device is None
+    with pytest.raises(ValueError, match="未选择游戏设备" if missing else "RootPath"):
+        await worker.prepare()
+    if enabled and not missing:
+        resolve.assert_called_once_with(worker.cur_user_config, device=device)
+        assert worker.game_exe_path == path
+    else:
+        resolve.assert_not_called()
+
+
+async def test_game_window_matches_selected_executable(monkeypatch, tmp_path):
+    worker = object.__new__(auto_proxy.ZzzOdAutoProxyWorker)
+    worker.game_exe_path = tmp_path / "ZenlessZoneZero.exe"
+    worker.game_process_manager = Mock(spec=auto_proxy.ProcessManager)
+    worker.game_process_manager.open_process = AsyncMock()
+    worker._push_dispatch_log = AsyncMock()
+    worker.script_config = SimpleNamespace(
+        game_options=SimpleNamespace(arguments="", wait_time=7)
+    )
+    monkeypatch.setattr(auto_proxy, "point", Mock())
+    check = AsyncMock(return_value=False)
+    wait = AsyncMock()
+    monkeypatch.setattr(auto_proxy, "has_process_window", check)
+    monkeypatch.setattr(auto_proxy, "wait_process_window_ready", wait)
+    await worker._mas_launch_game_before_task()
+    exe = str(worker.game_exe_path)
+    check.assert_awaited_once_with(auto_proxy._ZZZ_GAME_PROCESS, exe=exe)
+    wait.assert_awaited_once_with(
+        auto_proxy.ProcessInfo(name=auto_proxy._ZZZ_GAME_PROCESS, exe=exe), 7
+    )
+
+
+@pytest.mark.parametrize("log", ["", "开始加载实例配置 1001\n开始加载实例配置 9999"])
+def test_replay_skips_unconfirmed_instance(log):
+    worker = object.__new__(auto_proxy.ZzzOdAutoProxyWorker)
+    worker._grouped = True
+    worker._slot_users = {1001: (SimpleNamespace(status="异常"), None)}
+    assert worker._replay_owner(log) is None
