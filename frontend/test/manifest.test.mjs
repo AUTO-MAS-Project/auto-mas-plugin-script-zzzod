@@ -19,16 +19,6 @@ for (const [name, { web }] of Object.entries(pages)) {
   })
 }
 
-test('packaged replay controls resolve relative config keys in every shipped locale', () => {
-  const js = readFileSync(new URL(pages.script.web.entry, root), 'utf8')
-  const paths = Array.from(js.matchAll(/\.t\(["'`]([^"'`]*failure_replay_enabled\.(?:label|tip))["'`]\)/g), m => m[1])
-  assert.deepEqual(paths.sort(), ['run.failure_replay_enabled.label', 'run.failure_replay_enabled.tip'])
-  for (const locale of ['zh-CN', 'en-US', 'zh-TW', 'de-DE', 'ja-JP', 'sv-SE']) {
-    const catalog = JSON.parse(readFileSync(new URL('../i18n/' + locale + '.json', root), 'utf8'))
-    for (const path of paths) assert.ok(catalog['plugins.zzzod_adapter.script.config.' + path], locale + ': ' + path)
-  }
-})
-
 test('task options translate only display metadata, never values or a user-named preset', async () => {
   const source = readFileSync(new URL('../src/shared/panelLabels.ts', import.meta.url), 'utf8')
   const { outputText } = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext } })

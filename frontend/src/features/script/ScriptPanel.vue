@@ -347,8 +347,8 @@ const replayHint = computed(() =>
       <SwitchTile
         v-if="replayHint"
         :checked="config.run?.failure_replay_enabled === true"
-        :title="panel.t('run.failure_replay_enabled.label')"
-        :description="panel.t('run.failure_replay_enabled.tip')"
+        :title="panel.t('script.config.run.failure_replay_enabled.label')"
+        :description="panel.t('script.config.run.failure_replay_enabled.tip')"
         :disabled="disabled || !replayHint.editable"
         @change="commitRun('failure_replay_enabled', $event)"
       />
