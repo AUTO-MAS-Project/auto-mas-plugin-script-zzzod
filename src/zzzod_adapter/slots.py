@@ -18,6 +18,7 @@
 
 """ZZZ-OD 槽分配、台账与回收；跨脚本查询显式接收配置集合。"""
 
+import asyncio
 import json
 import shutil
 import uuid
@@ -27,6 +28,7 @@ from auto_mas_core.host.config import ConfigCollection, ConfigEntry
 from auto_mas_core.host.utils import constants as _utils_constants
 from auto_mas_core.host.utils import get_logger
 from auto_mas_core.host.utils_common_config import archive as _utils_config_archive
+from auto_mas_core.services import wait_until_settled
 
 from zzzod_adapter.config import ZzzOdConfig, ZzzOdUserConfig
 
@@ -322,6 +324,51 @@ async def ensure_user_slot(
         await user_config.commit()
     _record_allocated_slot(root, slot, owner_uid)
     return slot
+
+
+async def allocate_slots(
+    root: Path,
+    accounts: tuple[ZzzOdUserConfig, ...],
+    *,
+    script_id: str,
+    scripts: ConfigCollection[ConfigEntry],
+) -> dict[str, int]:
+    """安装锁和本批账号锁内先回收，再按调度顺序分配；仅交回本批结果。"""
+    await wait_until_settled(
+        asyncio.create_task(
+            asyncio.to_thread(
+                recycle_unbound_slots,
+                root,
+                scripts=scripts,
+                exclude_script_id=script_id,
+            )
+        )
+    )
+    # 后面的账号即使还没有目录，也不能让前面的新账号抢走其绑定号。
+    used = collect_used_slot_idxs(
+        root, scripts=scripts, exclude_uids={a.uid for a in accounts}
+    )
+    ledger = _allocated_slots(root)
+    reserved = {
+        slot: owner
+        for slot, owner in ledger.items()
+        if owner is not None and _owner_alive(root, owner, scripts=scripts)
+    }
+    result = {}
+    for account in accounts:
+        uid = str(account.uid)
+        occupied = used | {slot for slot, owner in reserved.items() if owner != uid}
+        occupied.update(
+            other.info.slot_idx
+            for other in accounts
+            if other is not account and other.info.slot_idx > 0
+        )
+        slot = await ensure_user_slot(
+            root, account, occupied, script_id=script_id, owner_uid=uid
+        )
+        used.add(slot)
+        result[uid] = slot
+    return result
 
 
 def collect_used_slot_idxs(
