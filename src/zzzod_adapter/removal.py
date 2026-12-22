@@ -126,7 +126,7 @@ class ZzzOdRemoval:
         root = self._root(entry)
         slots: dict[int, _Slot] = {}
         for user in entry.users.values():
-            number = int(user.info.slot_idx or -1)
+            number = self.context.account_slot(root, user)
             if number > 0:
                 slots.setdefault(number, _Slot(number, str(user.info.name or "")))
 
@@ -164,10 +164,10 @@ class ZzzOdRemoval:
             entry, ZzzOdUserConfig
         ):
             return
-        number = int(entry.info.slot_idx or -1)
+        root = self._root(script)
+        number = self.context.account_slot(root, entry)
         if number <= 0:
             return
-        root = self._root(script)
         slot = _Slot(number, str(entry.info.name or ""))
         self._stage(collection.uid, uid, _Removal(str(script.uid), uid, root, (slot,)))
 

@@ -54,7 +54,17 @@ async def test_removal_preserves_shared_slots_and_recovery_history(
         first = script.users.add(ZzzOdUserConfig, payload=user_payload)
         second = script.users.add(ZzzOdUserConfig, payload=user_payload)
         sole = script.users.add(ZzzOdUserConfig, payload={"Info": {"SlotIdx": 13}})
+        # 旧宿主未回写槽位时，删除仍需按台账清理本账号目录。
+        from zzzod_adapter.slots import _record_allocated_slot
+
+        unwritten = script.users.add(ZzzOdUserConfig)
         await script.users.commit()
+        ledger_file = root / "config" / "1001" / "game_account.yml"
+        ledger_file.parent.mkdir()
+        ledger_file.write_bytes(b"unwritten")
+        _record_allocated_slot(root, 1001, str(unwritten))
+        await Config.del_user(str(uid), str(unwritten))
+        assert not ledger_file.exists()
         history = mas_backup_root(str(uid), 12) / "20261204-213000" / "saved.yml"
         history.parent.mkdir(parents=True)
         history.write_bytes(b"backup content")

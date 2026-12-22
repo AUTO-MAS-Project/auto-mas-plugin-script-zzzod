@@ -56,7 +56,6 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 if (
                     user.status not in ("异常", "已取消")
                     or user.log_analysis.close_reason is not None
-                    or user.log_analysis.nodes
                 ):
                     continue
                 mode = self._report_modes.get(user.uid)
@@ -66,7 +65,9 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                     if isinstance(entry, ZzzOdUserConfig):
                         mode = entry.notify.push_log_mode
                 summary = SessionSummary(
-                    reason="worker_error", nodes=(), detail="未能开始节点采集"
+                    reason="worker_error",
+                    nodes=tuple(user.log_analysis.nodes),
+                    detail="节点采集未正常结束",
                 )
                 await user.record_log_analysis(summary)
                 if mode is not None:
@@ -105,19 +106,6 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         if self.log_report is not None and isinstance(entry, ZzzOdUserConfig):
             self._report_modes[user.uid] = entry.notify.push_log_mode
 
-    @asynccontextmanager
-    async def _snapshot_scope(self, scope, users):
-        # 在取快照时取消没有 L4 负责结算。只标记这次申请且仍等待的节点。
-        async with AsyncExitStack() as stack:
-            try:
-                entries = await stack.enter_async_context(scope)
-            except asyncio.CancelledError:
-                for user in users:
-                    if user.status == "等待":
-                        await user.set_state(status="已取消")
-                raise
-            yield entries
-
     async def _dispatch_individual_users(self, users: tuple[TaskUserItem, ...]) -> None:
         scope = self.account_scope
         if scope is None or self.group_entries or self.log_report is None:
@@ -126,7 +114,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
 
         @asynccontextmanager
         async def remember_mode(user: TaskUserItem):
-            async with self._snapshot_scope(scope(user), (user,)) as entry:
+            async with scope(user) as entry:
                 self._remember_report_mode(user, entry)
                 yield entry
 
@@ -169,6 +157,16 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 raise ValueError("一条龙不支持当前执行模式")
 
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
+        try:
+            await self._dispatch_batch(users)
+        except asyncio.CancelledError:
+            # 快照、设备或前一组运行中取消时，后续账号还没有 worker 负责收尾。
+            for user in users:
+                if user.status in ("等待", "运行"):
+                    await user.set_state(status="已取消")
+            raise
+
+    async def _dispatch_batch(self, users: tuple[TaskUserItem, ...]) -> None:
         if (
             self.task_info.mode != TaskMode.AUTO_PROXY
             or self.script_config.game_options.account_switch != "多实例切换"
@@ -179,9 +177,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         if self.account_group_scope is None:
             await self._dispatch_instances(users)
             return
-        async with self._snapshot_scope(
-            self.account_group_scope(users), users
-        ) as entries:
+        async with self.account_group_scope(users) as entries:
             self.group_entries = entries
             try:
                 leased = tuple(user for user in users if user.info.user_id in entries)

@@ -26,21 +26,22 @@ _api.include_router(panel_router, prefix="/api/plugin/zzzod_adapter")
 def _execution_session_reason(
     _config: ScriptEntry, context: ExecutionSessionCheckContext
 ) -> Literal["unsupported_config"] | None:
+    if context.session.kind == "local_user":
+        return "unsupported_config"
     if context.session.kind == "child_session" and not is_admin():
         return "unsupported_config"
     return None
 
 
 def _used_slots(script: ScriptEntry, user_ids: frozenset[str]) -> set[int]:
-    from .slots import prepare_occupied_slots
+    from .slots import collect_used_slot_idxs
 
     root = script.info.root_path
     if root is None or not Path(root).is_dir():
         raise ValueError("请设置绝区零一条龙安装目录")
-    return prepare_occupied_slots(
+    return collect_used_slot_idxs(
         Path(root),
         scripts=Config.ScriptConfig,
-        script_id=str(script.uid),
         exclude_uids={UUID(uid) for uid in user_ids},
     )
 
@@ -86,5 +87,7 @@ class ZzzOdAdapter(ScriptAdapterPlugin):
             self._removal = None
 
     async def on_fail_cleanup(self, during, lifecycle_context, exc) -> None:
+        if self._removal is None:
+            return
         if Config.ScriptConfig.entry_types.get(ZzzOdConfig.__name__) is not ZzzOdConfig:
             await self.on_disable()

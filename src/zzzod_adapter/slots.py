@@ -64,21 +64,19 @@ def _allocated_slots(root: Path) -> dict[int, str | None]:
     台账是「这个号是 MAS 分的、归谁」的凭据，自动回收只收台账内 owner 已
     不存在的号：一条龙原生流程是「先建目录后写注册表」，用户在原生 GUI 新建
     实例的瞬间盘上已有目录、注册表尚未落盘，只看盘上目录会把它当残留删掉。
-    台账缺失或损坏时返回空字典——自动回收退化为不收（残留由手动清理兜底），
-    不会反向误删原生目录。
+    台账缺失表示尚未分配，损坏则中止操作，避免覆盖原有归属。
 
     owner 为 ``None`` 表示归属未知（旧格式台账，或调用方没给账号 uid）；
     这类号同样按「保留」处理，理由见 :func:`_recyclable_allocated_idxs`。
     """
 
     path = _allocated_ledger_path(root)
-    if not path.is_file():
-        return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as e:
-        logger.warning(f"槽分配台账不可读，本次按未分配处理: {e}")
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as error:
+        raise ValueError(f"槽分配台账不可读: {path}") from error
     slots = raw.get("slots") if isinstance(raw, dict) else None
     if isinstance(slots, list):
         # 旧格式（只有号、没有归属）：读成 owner 未知，下次写盘时升级
@@ -90,7 +88,7 @@ def _allocated_slots(root: Path) -> dict[int, str | None]:
             and 0 < int(i) <= MAS_SLOT_MAX
         }
     if not isinstance(slots, dict):
-        return {}
+        raise ValueError(f"槽分配台账格式错误: {path}")
     ledger: dict[int, str | None] = {}
     for key, value in slots.items():
         try:
@@ -107,20 +105,18 @@ def _allocated_slots(root: Path) -> dict[int, str | None]:
 
 
 def _save_allocated_slots(root: Path, slots: dict[int, str | None]) -> None:
-    """落盘槽分配台账（写失败只告警：只影响后续自动回收范围，不该让运行失败）。"""
-
+    """同目录原子替换。分身可能只有台账可用于认领，写入失败须阻止注入。"""
     path = _allocated_ledger_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(f".{uuid.uuid4().hex}.tmp")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(
-            json.dumps(
-                {"slots": {str(k): v for k, v in sorted(slots.items())}},
-                ensure_ascii=False,
-            ),
+        temp.write_text(
+            json.dumps({"slots": dict(sorted(slots.items()))}, ensure_ascii=False),
             encoding="utf-8",
         )
-    except OSError as e:
-        logger.warning(f"槽分配台账写入失败（不影响本次运行）: {e}")
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
 
 
 def _record_allocated_slot(root: Path, slot_idx: int, owner: str | None = None) -> None:
@@ -337,16 +333,7 @@ def prepare_occupied_slots(
         scripts=scripts,
         exclude_script_id=script_id,
     )
-    used = collect_used_slot_idxs(root, scripts=scripts, exclude_uids=exclude_uids)
-    excluded = {str(uid) for uid in (exclude_uids or ())}
-    for slot, owner in _allocated_slots(root).items():
-        if (
-            owner is not None
-            and owner not in excluded
-            and _owner_alive(root, owner, scripts=scripts)
-        ):
-            used.add(slot)
-    return used
+    return collect_used_slot_idxs(root, scripts=scripts, exclude_uids=exclude_uids)
 
 
 async def allocate_batch_slots(
@@ -358,10 +345,18 @@ async def allocate_batch_slots(
 ) -> dict[str, int]:
     """按调度顺序分配本批账号槽位，避免前序新账号抢走后序账号的绑定号。"""
     occupied_base = set(used_idxs)
+    # 主端查占用时已排除整批账号，分配时仍须给同批其他账号保留未回写的槽。
+    batch_uids = {str(account.uid) for account in accounts}
+    reserved = {
+        slot: owner
+        for slot, owner in _allocated_slots(root).items()
+        if owner in batch_uids
+    }
     result: dict[str, int] = {}
     for account in accounts:
         uid = str(account.uid)
         occupied = set(occupied_base)
+        occupied.update(slot for slot, owner in reserved.items() if owner != uid)
         occupied.update(
             other.info.slot_idx
             for other in accounts
@@ -390,22 +385,12 @@ def collect_used_slot_idxs(
     ``exclude_uids`` 排除——它们通过自身 SlotIdx 重认领绑定。
     """
 
-    key = _utils_config_archive.config_root_key(root)
-    used: set[int] = set()
-    excluded = exclude_uids or set()
-    for script_config in scripts.values():
-        if not isinstance(script_config, ZzzOdConfig):
-            continue
-        script_root = str(script_config.info.root_path or "").strip()
-        if not script_root or _utils_config_archive.config_root_key(script_root) != key:
-            continue
-        for uid, cfg in script_config.users.items():
-            if uid in excluded:
-                continue
-            bound = int(cfg.info.slot_idx or -1)
-            if bound > 0:
-                used.add(bound)
-    return used
+    excluded = {str(uid) for uid in exclude_uids or ()}
+    return {
+        slot
+        for slot, owners in collect_slot_owners(root, scripts=scripts).items()
+        if any(owner["userId"] not in excluded for owner in owners)
+    }
 
 
 def collect_slot_owners(
@@ -421,6 +406,11 @@ def collect_slot_owners(
 
     key = _utils_config_archive.config_root_key(root)
     owners: dict[int, list[dict]] = {}
+    # 分身可能尚未写回绑定号。总览、分配和手动回收均保护活账号的台账槽。
+    by_uid: dict[str, set[int]] = {}
+    for slot, owner in _allocated_slots(root).items():
+        if owner is not None:
+            by_uid.setdefault(owner, set()).add(slot)
     for script_uid, script_config in scripts.items():
         if not isinstance(script_config, ZzzOdConfig):
             continue
@@ -430,17 +420,19 @@ def collect_slot_owners(
         script_name = str(script_config.info.name or "")
         for uid, cfg in script_config.users.items():
             bound = int(cfg.info.slot_idx or -1)
-            if bound <= 0:
-                continue
-            owners.setdefault(bound, []).append(
-                {
-                    "scriptId": str(script_uid),
-                    "userId": str(uid),
-                    "scriptName": script_name,
-                    "userName": str(cfg.info.name or ""),
-                    "base": str(cfg.info.mode or _utils_constants.BASE_INDEPENDENT),
-                }
-            )
+            slots = set(by_uid.get(str(uid), ()))
+            if bound > 0:
+                slots.add(bound)
+            for slot in slots:
+                owners.setdefault(slot, []).append(
+                    {
+                        "scriptId": str(script_uid),
+                        "userId": str(uid),
+                        "scriptName": script_name,
+                        "userName": str(cfg.info.name or ""),
+                        "base": str(cfg.info.mode or _utils_constants.BASE_INDEPENDENT),
+                    }
+                )
     return owners
 
 

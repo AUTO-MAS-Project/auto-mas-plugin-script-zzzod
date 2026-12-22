@@ -28,7 +28,7 @@ from auto_mas_core.host.utils import ProcessInfo, ProcessManager, get_logger
 
 from .config import ZzzOdUserConfig
 from .launchers import find_launcher_exe
-from .slots import collect_used_slot_idxs, ensure_user_slot, recycle_unbound_slots
+from .slots import collect_used_slot_idxs, ensure_user_slot, prepare_occupied_slots
 from .tools import (
     archive_mas_config_backup,
     archive_onedragon_backup,
@@ -103,29 +103,36 @@ class _GuiSession(ModeWorker):
         # 查看会话（view_only）跳过基线注入——槽里是刚恢复的历史备份，所见即备份；
         # 也跳过 MAS 槽归档（恢复动作自身已归档恢复前内容）
         if self.cur_user_config is not None:
-            restore_instance_view(self.root_path)  # 闪退自愈
-            # 归档点：一条龙原生配置快照——必须在 ensure_user_slot（可能注册
-            # 新槽）与合成视图写入之前，捕获未被本次会话触碰的原生状态
-            try:
-                archive_onedragon_backup(self.root_path)
-            except Exception as e:
-                logger.opt(exception=True).warning(f"归档 zzz-od 原生配置快照失败: {e}")
-            # 孤儿槽回收：与运行注入同口径，回收在 ensure_user_slot 之前——
-            # 腾出的号本次会话即可复用（原生配置快照已归档在前，回收仍可找回）。
-            # 查看会话（只读预览历史备份）跳过：用户只是看，不该在安装目录里
-            # 产生删除副作用（整目录拷贝+删除，线程里跑）
-            if not self.view_only:
-                await asyncio.to_thread(
-                    recycle_unbound_slots,
+
+            def prepare_session(cancelled) -> set[int]:
+                restore_instance_view(self.root_path)
+                if cancelled.is_set():
+                    return set()
+                # 回收和合成视图写入之前，归档未被本次会话触碰的原生配置。
+                try:
+                    archive_onedragon_backup(self.root_path)
+                except Exception as e:
+                    logger.opt(exception=True).warning(
+                        f"归档 zzz-od 原生配置快照失败: {e}"
+                    )
+                if cancelled.is_set():
+                    return set()
+                excluded = {self.cur_user_config.uid}
+                # 查看历史备份时只查占用，不回收目录。
+                if self.view_only:
+                    return collect_used_slot_idxs(
+                        self.root_path,
+                        scripts=Config.ScriptConfig,
+                        exclude_uids=excluded,
+                    )
+                return prepare_occupied_slots(
                     self.root_path,
                     scripts=Config.ScriptConfig,
-                    exclude_script_id=self.script_info.script_id,
+                    script_id=self.script_info.script_id,
+                    exclude_uids=excluded,
                 )
-            used = collect_used_slot_idxs(
-                self.root_path,
-                scripts=Config.ScriptConfig,
-                exclude_uids={self.cur_user_config.uid},
-            )
+
+            used = await script_install.run_worker(prepare_session)
             slot = await ensure_user_slot(
                 self.root_path,
                 self.cur_user_config,

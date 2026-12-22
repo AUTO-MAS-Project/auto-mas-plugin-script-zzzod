@@ -16,6 +16,13 @@ from zzzod_adapter.config import ZzzOdConfig
 async def test_execution_session_permission_and_default(monkeypatch):
     config = ZzzOdConfig.build()
     assert config.execution_session.target == "main"
+    local = ExecutionSessionSpec.resolve("main", "local_user:test")
+    assert (
+        await ZzzOdAdapter.decl.execution_session_reason(
+            config, ExecutionSessionCheckContext(local)
+        )
+        == "unsupported_config"
+    )
     child = ExecutionSessionSpec.resolve("main", "child_session")
     monkeypatch.setattr("zzzod_adapter.adapter.is_admin", lambda: False)
     assert (

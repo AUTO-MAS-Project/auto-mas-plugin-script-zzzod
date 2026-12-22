@@ -62,6 +62,8 @@ def _mas_slot(ctx: _utils_config_restore.RestoreContext) -> int | None:
 
     _, user_cfg = _mas_user(ctx)
     slot = int(user_cfg.info.slot_idx or -1)
+    if slot <= 0:
+        slot = get_service(ctx.config).context.account_slot(_script_root(ctx), user_cfg)
     return slot if slot > 0 else None
 
 

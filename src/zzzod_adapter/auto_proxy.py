@@ -658,9 +658,12 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         )
 
         # 闪退自愈：上次运行/会话若残留合成视图，先还原原生注册表；
-        # 归档点放在槽回收与合成视图写入之前，避免在事件循环上读盘。
-        def _restore_and_archive() -> None:
+        # 归档点放在槽回收与合成视图写入之前，经受管工作线程执行，
+        # 取消时等线程退出或由 installation_access 延后放锁，避免重叠读写。
+        def _restore_and_archive(cancelled) -> None:
             restore_instance_view(self.script_root_path)
+            if cancelled.is_set():
+                return
             try:
                 archive_onedragon_backup(self.script_root_path)
             except Exception as error:
@@ -668,18 +671,23 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                     f"归档 ZZZ-OD 原生配置快照失败: {error}"
                 )
 
-        await asyncio.to_thread(_restore_and_archive)
+        await script_install.run_worker(_restore_and_archive)
         if self._used_slots is not None:
-            # 回收与占用识别统一由主端执行器在完整配置集合上完成，只下发占用号。
+            # 主端同步 RPC 只读占用号，目录回收留给本地运行和配置会话。
             used_idxs = await self._used_slots([str(u.user_id) for u, _, _ in users])
         else:
-            used_idxs = await asyncio.to_thread(
-                prepare_occupied_slots,
-                self.script_root_path,
-                scripts=Config.ScriptConfig,
-                script_id=self.script_info.script_id,
-                exclude_uids={uuid.UUID(u.user_id) for u, _, _ in users},
-            )
+
+            def _prepare_slots(cancelled) -> set[int]:
+                if cancelled.is_set():
+                    return set()
+                return prepare_occupied_slots(
+                    self.script_root_path,
+                    scripts=Config.ScriptConfig,
+                    script_id=self.script_info.script_id,
+                    exclude_uids={uuid.UUID(u.user_id) for u, _, _ in users},
+                )
+
+            used_idxs = await script_install.run_worker(_prepare_slots)
         slots = await allocate_batch_slots(
             self.script_root_path,
             tuple(cfg for _, cfg, _ in users),
