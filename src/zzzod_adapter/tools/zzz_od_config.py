@@ -582,7 +582,9 @@ def user_field_patch(user_config) -> dict[str, Any]:
 
     patch: dict[str, Any] = {}
     bound_path = ""
-    if getattr(user_config, "game", None) is not None:
+    script = getattr(getattr(user_config, "parent", None), "parent", None)
+    enabled = getattr(getattr(script, "game_options", None), "enabled", True)
+    if enabled and getattr(user_config, "game", None) is not None:
         try:
             bound_path = str(client_executable_path(user_config) or "").strip()
         except AttributeError:
