@@ -2,15 +2,16 @@
 
 import re
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from hashlib import sha256
 
-from auto_mas_core.log_flow import LineRule, Node, SimpleFlowDeclaration
+from auto_mas_core.log_flow import LineRule, Node, NodeAttribute, SimpleFlowDeclaration
 
 INSTANCE_PATTERN = re.compile(r"开始加载实例配置 (\d+)\b")
 TERMINAL_PATTERN = re.compile(r"指令\[ (.+?) \] 执行(成功|失败)(?: 返回状态 (.+))?$")
 SKIPPED_PATTERN = re.compile(r"应用已完成 (.+)$")
+_MONTHLY_DAYS = re.compile(r"资产记录：月卡剩余 (\d+) 天$")
 LOG_TIME_START, LOG_TIME_END = 1, 13
 LOG_TIME_FORMAT = "%H:%M:%S.%f"
 _ENERGY = re.compile(r"剩余电量 (\d+)$")
@@ -23,6 +24,7 @@ DECLARATION = SimpleFlowDeclaration(
             ("instance", INSTANCE_PATTERN),
             ("terminal", TERMINAL_PATTERN),
             ("skipped", SKIPPED_PATTERN),
+            ("monthly_days", _MONTHLY_DAYS),
         )
     )
 )
@@ -32,6 +34,7 @@ DECLARATION = SimpleFlowDeclaration(
 class _InstanceNodes:
     applications: dict[str, tuple[Node, ...]] = field(default_factory=dict)
     energy: Node | None = None
+    monthly_days: Node | None = None
 
 
 class ZzzOdNodes:
@@ -57,6 +60,23 @@ class ZzzOdNodes:
                 continue
             node = self._timestamp_node(node, started_at)
             state = self._instances.setdefault(current, _InstanceNodes())
+            if node.node_type == "monthly_days" and (
+                match := _MONTHLY_DAYS.search(node.text)
+            ):
+                days = int(match[1])
+                previous = state.monthly_days
+                state.monthly_days = node.model_copy(
+                    update={
+                        "node_type": "月卡剩余天数",
+                        "text": f"📅 月卡剩余: {days} 天",
+                        "status": "info",
+                        "revision": previous.revision + 1
+                        if previous is not None
+                        else 1,
+                        "attributes": (NodeAttribute(key="monthly_days", value=days),),
+                    }
+                )
+                continue
             if node.node_type == "skipped" and (
                 match := SKIPPED_PATTERN.search(node.text)
             ):
@@ -166,7 +186,7 @@ class ZzzOdNodes:
         """预览本轮节点，保留前几轮已定稿的结果，等采集截止再写回。"""
         preview = ZzzOdNodes(self._application_names)
         preview._instances = {
-            slot: _InstanceNodes(state.applications.copy(), state.energy)
+            slot: replace(state, applications=state.applications.copy())
             for slot, state in self._instances.items()
         }
         preview.record_attempt(nodes, slots, started_at=started_at)
@@ -188,6 +208,8 @@ class ZzzOdNodes:
                 )
             if state.energy is not None:
                 detail.append(("energy", state.energy))
+            if state.monthly_days is not None:
+                detail.append(("monthly_days", state.monthly_days))
             prefix = f"【{label}】" if len(slot_labels) > 1 else ""
             for key, node in detail:
                 seq = len(nodes) + 1
