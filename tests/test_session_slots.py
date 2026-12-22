@@ -1,4 +1,4 @@
-"""同一份托管配置经本地入口和分身 RPC 分配后回读。"""
+"""同一份托管配置经本地入口和分身 used_slots RPC 分配后回读。"""
 
 import asyncio
 from contextlib import AsyncExitStack, nullcontext
@@ -13,12 +13,15 @@ from app.execution_session.remote_runner import RemoteL3Runner
 from app.execution_session.rpc_bridge import Accounts
 from app.models.task import TaskItem, TaskScriptItem, TaskUserItem
 from app.services import script_install
-from app.task.user_expander import _automatic_task_config
 from app.utils import io as config_io
 
 from zzzod_adapter.adapter import ZzzOdAdapter
 from zzzod_adapter.config import ZzzOdConfig, ZzzOdUserConfig
-from zzzod_adapter.slots import _record_allocated_slot
+from zzzod_adapter.slots import (
+    _record_allocated_slot,
+    allocate_batch_slots,
+    prepare_occupied_slots,
+)
 from zzzod_adapter.tools import instance_dir
 
 
@@ -50,7 +53,10 @@ async def test_allocate_and_reload(tmp_path, monkeypatch, remote, busy):
     script, peer = scripts[sid], scripts[other]
     assert script.info.root_path == root
     peer.users.add(ZzzOdUserConfig, payload={"info": {"slot_idx": 1004}})
+    # 模拟同安装活账号尚未写回 slot_idx、仅在台账登记的在用槽 1007。
+    live_uid = peer.users.add(ZzzOdUserConfig, payload={"info": {"slot_idx": -1}})
     await peer.users.commit()
+    _record_allocated_slot(root, 1007, str(live_uid))
     ids = [
         script.users.add(
             ZzzOdUserConfig, payload={"info": {"slot_idx": idx, "mode": "shared"}}
@@ -72,7 +78,7 @@ async def test_allocate_and_reload(tmp_path, monkeypatch, remote, busy):
         stack.push_async_callback(script.unlock, await script.lock_x(cascade=False))
         if busy:
             stack.push_async_callback(peer.unlock, await peer.lock_x())
-        stack.enter_context(_automatic_task_config(script, task.mode))
+        stack.enter_context(script_install.installation_access(root))
         if remote:
             runner = RemoteL3Runner(run, script)
             host_context = copy_context()
@@ -86,17 +92,23 @@ async def test_allocate_and_reload(tmp_path, monkeypatch, remote, busy):
                     )
 
             accounts = Accounts(Bridge(), ZzzOdUserConfig)
-            await stack.enter_async_context(accounts.group(users))
-            prepare = await stack.enter_async_context(accounts.work())
+            entries_map = await stack.enter_async_context(accounts.group(users))
             with pytest.raises(SessionUnavailable):
-                await prepare([str(uuid4())])
-            result = await prepare([str(user.uid) for user in users])
+                await accounts.used_slots([str(uuid4())])
+            used_idxs = await accounts.used_slots([str(uid) for uid in ids])
+            entries = tuple(entries_map[str(uid)] for uid in ids)
         else:
             entries = tuple(script.users[uid] for uid in ids)
             for entry in entries:
                 stack.push_async_callback(entry.unlock, await entry.lock_x())
-            prepare = stack.enter_context(decl.execution_session_account_work(script))
-            result = await prepare(entries)
+            used_idxs = prepare_occupied_slots(
+                root, scripts=scripts, script_id=str(sid), exclude_uids=set(ids)
+            )
+        assert 1004 in used_idxs
+        assert 1007 in used_idxs
+        result = await allocate_batch_slots(
+            root, entries, used_idxs, script_id=str(sid)
+        )
         with pytest.raises(script_install.InstallUnsafeError):
             with script_install.installation_access(root):
                 pytest.fail("安装锁提前释放")
@@ -112,4 +124,17 @@ async def test_allocate_and_reload(tmp_path, monkeypatch, remote, busy):
     persisted = config_io.read_dict_file(path)["data"][str(sid)]
     reloaded = ZzzOdConfig.build(payload=persisted)
     await reloaded.activate()
+    if remote:
+        from app.execution_session import changes as session_changes
+
+        # 旧版 dev6（#2630 前）白名单只放行旧字段 Info.SlotIdx；
+        # 现行 dev 已改用通用投影差量写回，须严格校验 info.slot_idx 落盘。
+        writable = getattr(session_changes, "writable", None)
+        if writable is not None and not writable(entries[0], "info", "slot_idx"):
+            assert [reloaded.users[uid].info.slot_idx for uid in ids] == [
+                -1,
+                1001,
+                -1,
+            ]
+            return
     assert [reloaded.users[uid].info.slot_idx for uid in ids] == expected

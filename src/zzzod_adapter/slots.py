@@ -18,7 +18,6 @@
 
 """ZZZ-OD 槽分配、台账与回收；跨脚本查询显式接收配置集合。"""
 
-import asyncio
 import json
 import shutil
 import uuid
@@ -28,7 +27,6 @@ from auto_mas_core.host.config import ConfigCollection, ConfigEntry
 from auto_mas_core.host.utils import constants as _utils_constants
 from auto_mas_core.host.utils import get_logger
 from auto_mas_core.host.utils_common_config import archive as _utils_config_archive
-from auto_mas_core.services import wait_until_settled
 
 from zzzod_adapter.config import ZzzOdConfig, ZzzOdUserConfig
 
@@ -326,38 +324,44 @@ async def ensure_user_slot(
     return slot
 
 
-async def allocate_slots(
+def prepare_occupied_slots(
+    root: Path,
+    *,
+    scripts: ConfigCollection[ConfigEntry],
+    script_id: str,
+    exclude_uids: set[uuid.UUID] | None = None,
+) -> set[int]:
+    """在掌握完整配置集合的一端先回收无主槽，再收集占用槽与活账号台账槽。"""
+    recycle_unbound_slots(
+        root,
+        scripts=scripts,
+        exclude_script_id=script_id,
+    )
+    used = collect_used_slot_idxs(root, scripts=scripts, exclude_uids=exclude_uids)
+    excluded = {str(uid) for uid in (exclude_uids or ())}
+    for slot, owner in _allocated_slots(root).items():
+        if (
+            owner is not None
+            and owner not in excluded
+            and _owner_alive(root, owner, scripts=scripts)
+        ):
+            used.add(slot)
+    return used
+
+
+async def allocate_batch_slots(
     root: Path,
     accounts: tuple[ZzzOdUserConfig, ...],
+    used_idxs: set[int],
     *,
     script_id: str,
-    scripts: ConfigCollection[ConfigEntry],
 ) -> dict[str, int]:
-    """安装锁和本批账号锁内先回收，再按调度顺序分配；仅交回本批结果。"""
-    await wait_until_settled(
-        asyncio.create_task(
-            asyncio.to_thread(
-                recycle_unbound_slots,
-                root,
-                scripts=scripts,
-                exclude_script_id=script_id,
-            )
-        )
-    )
-    # 后面的账号即使还没有目录，也不能让前面的新账号抢走其绑定号。
-    used = collect_used_slot_idxs(
-        root, scripts=scripts, exclude_uids={a.uid for a in accounts}
-    )
-    ledger = _allocated_slots(root)
-    reserved = {
-        slot: owner
-        for slot, owner in ledger.items()
-        if owner is not None and _owner_alive(root, owner, scripts=scripts)
-    }
-    result = {}
+    """按调度顺序分配本批账号槽位，避免前序新账号抢走后序账号的绑定号。"""
+    occupied_base = set(used_idxs)
+    result: dict[str, int] = {}
     for account in accounts:
         uid = str(account.uid)
-        occupied = used | {slot for slot, owner in reserved.items() if owner != uid}
+        occupied = set(occupied_base)
         occupied.update(
             other.info.slot_idx
             for other in accounts
@@ -366,7 +370,7 @@ async def allocate_slots(
         slot = await ensure_user_slot(
             root, account, occupied, script_id=script_id, owner_uid=uid
         )
-        used.add(slot)
+        occupied_base.add(slot)
         result[uid] = slot
     return result
 

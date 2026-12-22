@@ -23,7 +23,7 @@ import json
 import os
 import time
 import uuid
-from contextlib import AsyncExitStack, contextmanager, suppress
+from contextlib import AsyncExitStack, ExitStack, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
@@ -84,7 +84,7 @@ from .log_nodes import (
     TERMINAL_PATTERN,
     ZzzOdNodes,
 )
-from .slots import allocate_slots
+from .slots import allocate_batch_slots, prepare_occupied_slots
 from .tools import (
     INSTANCE_RUN_ALL,
     INSTANCE_RUN_CURRENT,
@@ -415,30 +415,6 @@ class _LogCursor:
         return None
 
 
-@contextmanager
-def account_work(script):
-    """由掌握完整配置的一端持锁，直到执行器完成原生现场恢复。"""
-    root = script.info.root_path
-    if root is None or not root.is_dir():
-        raise ValueError("请设置绝区零一条龙安装目录")
-
-    async def prepare(accounts):
-        if not script_install.has_installation_access(root):
-            raise RuntimeError("安装目录锁已释放")
-        # 闪退自愈后先归档未被本轮注入触碰的原生状态。
-        restore_instance_view(root)
-        try:
-            archive_onedragon_backup(root)
-        except Exception as error:
-            logger.opt(exception=True).warning(f"归档 ZZZ-OD 原生配置快照失败: {error}")
-        return await allocate_slots(
-            root, accounts, script_id=str(script.uid), scripts=Config.ScriptConfig
-        )
-
-    with script_install.installation_access(root):
-        yield prepare
-
-
 class ZzzOdAutoProxyWorker(AutoProxyWorker):
     """ZZZ-OD 自动代理：逐账号按三态来源拉起启动器 CLI 一条龙并监控"""
 
@@ -459,22 +435,22 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         super().__init__(expander, user, config, device=device)
         self.script_config = expander.script_config
         self._replay = FailureReplay()
-        self._remote = expander.account_scope is not None
+        self._used_slots = expander.used_slots
         self._account_configs = (
             self.script_config.users
-            if not self._remote
+            if self._used_slots is None
             else {
                 uuid.UUID(uid): entry for uid, entry in expander.group_entries.items()
             }
         )
-        if self._remote:
+        if self._used_slots is not None:
             self._account_configs[uuid.UUID(user.info.user_id)] = config
         self._task_users = tuple(participants) if participants is not None else (user,)
         self._grouped = participants is not None
         self.cur_user_item = user
         self.cur_user_uid = uuid.UUID(user.info.user_id)
         self.cur_user_config = config
-        self._installation = AsyncExitStack()
+        self._installation = ExitStack()
         self._run_started = False
         self._skip_reason = ""
         self._last_log_progress = (None, time.monotonic())
@@ -680,12 +656,36 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         backup_base = (
             Path.cwd() / "data" / self.script_info.script_id / "Temp" / "InstanceBackup"
         )
-        batch = (
-            [str(user.uid) for user, _, _ in users]
-            if self._remote
-            else tuple(cfg for _, cfg, _ in users)
+
+        # 闪退自愈：上次运行/会话若残留合成视图，先还原原生注册表；
+        # 归档点放在槽回收与合成视图写入之前，避免在事件循环上读盘。
+        def _restore_and_archive() -> None:
+            restore_instance_view(self.script_root_path)
+            try:
+                archive_onedragon_backup(self.script_root_path)
+            except Exception as error:
+                logger.opt(exception=True).warning(
+                    f"归档 ZZZ-OD 原生配置快照失败: {error}"
+                )
+
+        await asyncio.to_thread(_restore_and_archive)
+        if self._used_slots is not None:
+            # 回收与占用识别统一由主端执行器在完整配置集合上完成，只下发占用号。
+            used_idxs = await self._used_slots([str(u.user_id) for u, _, _ in users])
+        else:
+            used_idxs = await asyncio.to_thread(
+                prepare_occupied_slots,
+                self.script_root_path,
+                scripts=Config.ScriptConfig,
+                script_id=self.script_info.script_id,
+                exclude_uids={uuid.UUID(u.user_id) for u, _, _ in users},
+            )
+        slots = await allocate_batch_slots(
+            self.script_root_path,
+            tuple(cfg for _, cfg, _ in users),
+            used_idxs,
+            script_id=self.script_info.script_id,
         )
-        slots = await self._prepare_accounts(batch)
         for user_item, cfg, apps in users:
             slot = slots[user_item.user_id]
             backup_dir = backup_base / f"{slot:02d}"
@@ -834,14 +834,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         root = self.script_config.info.root_path
         if root is None or not root.is_dir():
             return "请设置绝区零一条龙安装目录"
-        if self._remote:
-            self._prepare_accounts = await self._installation.enter_async_context(
-                self.expander.account_work()
-            )
-        else:
-            self._prepare_accounts = self._installation.enter_context(
-                account_work(self.script_config)
-            )
+        self._installation.enter_context(script_install.installation_access(root))
         result = await self._check_run()
         if self.cur_user_item.status == "跳过":
             self._skip_reason = result
@@ -1779,7 +1772,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             try:
                 await self.run_user_scripts_after()
             finally:
-                await self._installation.aclose()
+                self._installation.close()
 
     def _replay_owner(self):
         if not self._multi_ran:
@@ -1937,7 +1930,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 self._defer_shutdown(self._schedule_shutdown)
 
     async def _schedule_shutdown(self) -> None:
-        if self._remote:
+        if self._used_slots is not None:
             return
         shutdown_error = ""
         try:

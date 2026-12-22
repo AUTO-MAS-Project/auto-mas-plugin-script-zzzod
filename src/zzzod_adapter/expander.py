@@ -65,12 +65,6 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                     entry = self.resolve_user(user)
                     if isinstance(entry, ZzzOdUserConfig):
                         mode = entry.notify.push_log_mode
-                elif mode is None and self.account_report_mode is not None:
-                    # 未拿到快照时只按运行节点读取模式，不再申请账号租约。
-                    try:
-                        mode = await self.account_report_mode(user)
-                    except SessionUnavailable as error:
-                        logger.warning(f"读取账号报告模式失败：{error}")
                 summary = SessionSummary(
                     reason="worker_error", nodes=(), detail="未能开始节点采集"
                 )
