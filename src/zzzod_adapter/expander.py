@@ -10,7 +10,11 @@ from auto_mas_core import TaskMode, UserExpander
 from auto_mas_core.devices.task import acquire_configured_device
 from auto_mas_core.execution_session import SessionUnavailable
 from auto_mas_core.host.core import GameManager
-from auto_mas_core.host.models_notification_report import TaskResultReport
+from auto_mas_core.host.core_notify_report import render_user_result_text
+from auto_mas_core.host.models_notification_report import (
+    TaskResultReport,
+    UserReportText,
+)
 from auto_mas_core.host.models_schema import HistoryWrite
 from auto_mas_core.host.models_task import SessionSummary, TaskUserItem
 from auto_mas_core.host.utils import get_logger
@@ -47,7 +51,6 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
         users = tuple(self.script_info.users.values())
         now = datetime.now()
         name = self.script_info.info.name
-        result = self.script_info.info.result
         try:
             for user in users:
                 if (
@@ -67,8 +70,18 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 await user.record_log_analysis(summary)
                 if mode is not None:
                     log_report.record(user, mode, summary)
+            # 补记完成后按账号排版，避免重复使用终态摘要中已有的节点明细。
+            result = render_user_result_text(
+                UserReportText(
+                    name=user.info.name or str(user.uid),
+                    result=user.info.result,
+                    detail_lines=tuple(log_report.details_for(user)),
+                )
+                for user in users
+            )
             await log_report.send(
                 title=f"{now:%m-%d} | {name}的自动代理任务报告",
+                append_details=False,
                 report=TaskResultReport.from_message(
                     {
                         "title": "自动代理任务报告",
@@ -79,7 +92,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                         "uncompleted_count": sum(
                             user.status in ("异常", "等待", "已取消") for user in users
                         ),
-                        "result": result,
+                        "result": result or "用户未加载",
                     }
                 ),
             )

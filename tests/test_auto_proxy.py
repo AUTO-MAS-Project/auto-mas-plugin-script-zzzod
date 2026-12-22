@@ -11,15 +11,69 @@ import yaml
 from auto_mas_core import GameEntry, History, Plugin, UserExpander
 from auto_mas_core.host.config import ConfigCollection, config_manager
 from auto_mas_core.host.models_task import (
+    SessionSummary,
     TaskItem,
     TaskScriptItem,
     TaskUserItem,
 )
+from auto_mas_core.log_flow import Node
 
 from zzzod_adapter import auto_proxy
 from zzzod_adapter.config import ZzzOdConfig, ZzzOdUserConfig
 from zzzod_adapter.expander import ZzzOdExpander
 from zzzod_adapter.tools import instance_dir, write_app_group
+
+
+@pytest.mark.parametrize("status", ["running", "cancelled", "error", "success"])
+@pytest.mark.parametrize("mode", ["汇总", "逐条", "关闭"])
+async def test_report_renders_details_once(tmp_path, monkeypatch, status, mode):
+    monkeypatch.chdir(tmp_path)
+    task = TaskItem()
+    await task.activate()
+    rid = task.scripts.add(TaskScriptItem, payload={"info": {"name": "一条龙"}})
+    await task.scripts.commit()
+    run = task.scripts[rid]
+    uid = run.users.add(TaskUserItem, payload={"info": {"name": "账号 A"}})
+    await run.users.commit()
+    user = run.users[uid]
+    expander = ZzzOdExpander(run, ZzzOdConfig())
+    await expander.prepare()
+    reason = "任务被用户手动中止" if status == "cancelled" else "任务结束"
+    await expander.record_user_state(
+        user, status="已取消" if status == "cancelled" else "完成", reason=reason
+    )
+    summary = SessionSummary(
+        reason="complete",
+        nodes=(
+            Node(
+                sequence=1,
+                node_type="应用",
+                text="邮件",
+                status="success",
+                source="file",
+            ),
+            Node(
+                sequence=2, node_type="剩余体力", text="🔋 剩余体力: 51", source="file"
+            ),
+        ),
+    )
+    await user.record_log_analysis(summary)
+    expander.log_report.record(user, mode, summary)
+    await task.set_state(status=status)
+    send = AsyncMock()
+    monkeypatch.setattr("app.core.Notify.push_proxy_result", send)
+    await expander.finish()
+    send.assert_awaited_once()
+    result = send.await_args.kwargs["report"].result
+    assert result.count("邮件") == (mode != "关闭")
+    assert result.count("🔋 剩余体力: 51") == (mode != "关闭")
+    assert result.count("账号 A") == 1
+    assert result.splitlines() == [
+        f"账号 A: {user.info.result}",
+        *expander.log_report.details_for(user),
+    ]
+    assert run.info.result.count("邮件") == (status != "running" and mode != "关闭")
+    assert result.count(reason) == 1
 
 
 @pytest.mark.parametrize(
@@ -364,6 +418,11 @@ async def test_worker_persists_result_or_restores_on_cancel(
         0 if cancel else len(users) - failed_count - (fault == "no-tasks")
     )
     assert result.uncompleted_count == (len(users) if cancel else failed_count)
+    if grouped and fault is None:
+        first, second = result.result.split("\n\n")
+        assert first.startswith(f"{users[0].name}: ")
+        assert "✅ 成功: Mail" in first
+        assert second == f"{users[1].name}: {users[1].info.result}"
     if fault in ("early-cancel", "capture-failed"):
         assert "⚠️ 节点采集不完整" in result.result
     if fault == "restore-failed":
