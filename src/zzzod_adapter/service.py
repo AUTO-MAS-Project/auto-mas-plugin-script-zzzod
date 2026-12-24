@@ -317,6 +317,12 @@ class ZzzOdService:
                 ]
             }
 
+        def _options(meta: dict) -> list[dict]:
+            return [
+                {**o, "label": str(o["label"]), "value": str(o["value"])}
+                for o in resolve_field_options(root, meta, config_dir, for_panel=True)
+            ]
+
         fields = []
         for meta in fields_meta:
             ftype = str(meta.get("type") or "select")
@@ -336,17 +342,14 @@ class ZzzOdService:
                         "field": str(c["field"]),
                         "title": str(c["title"]),
                         "type": str(c.get("type") or "select"),
-                        "options": [
-                            {"label": str(o["label"]), "value": str(o["value"])}
-                            for o in resolve_field_options(root, c, config_dir)
-                        ],
+                        "options": _options(c),
                         **_show_when_out(c.get("show_when")),
                     }
                     for c in meta.get("columns") or []
                 ]
                 field_out["newItem"] = dict(meta.get("new_item") or {})
             else:
-                options = resolve_field_options(root, meta, config_dir)
+                options = _options(meta)
                 default = meta.get("default")
                 if default is None and options:
                     default = str(options[0]["value"])
@@ -362,10 +365,7 @@ class ZzzOdService:
                     # select / team：展示为字符串（team 与选项 value 同型，保存转 int）
                     value = None if value is None else str(value)
                 field_out["value"] = value
-                field_out["options"] = [
-                    {"label": str(o["label"]), "value": str(o["value"])}
-                    for o in options
-                ]
+                field_out["options"] = options
             fields.append(field_out)
         return {"appId": app_id, "fields": fields}
 

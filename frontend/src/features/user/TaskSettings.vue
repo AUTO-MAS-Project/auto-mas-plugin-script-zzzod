@@ -3,7 +3,7 @@ import { inject, computed, ref, watch } from 'vue'
 import { SettingOutlined } from '@ant-design/icons-vue'
 import { AppModal } from '@auto-mas/ui'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
-import { translatePanelLabel } from '../../shared/panelLabels'
+import { taskOptions, taskTitle, translatePanelLabel } from '../../shared/panelLabels'
 import { operationFeedbackKey } from '../../shared/operationFeedback'
 import { zzzodRequests } from '../../shared/zzzodRequests'
 import type { Value } from '../../shared/types'
@@ -109,12 +109,12 @@ async function submit() {
     <template #content>
       <div class="zzzod-task-fields">
         <div v-for="field in otherFields" :key="field.field" class="zzzod-task-field">
-          <span>{{ field.title }}</span>
+          <span>{{ taskTitle(panel, field.title) }}</span>
           <a-switch
             v-if="field.type === 'bool'"
             size="small"
             :checked="field.value === true"
-            :aria-label="field.title"
+            :aria-label="taskTitle(panel, field.title)"
             :disabled="disabled || submitting"
             @change="(value: unknown) => setFieldValue(field, Boolean(value))"
           />
@@ -123,7 +123,7 @@ async function submit() {
             size="small"
             class="zzzod-task-number"
             :value="field.value as number"
-            :aria-label="field.title"
+            :aria-label="taskTitle(panel, field.title)"
             :disabled="disabled || submitting"
             @change="(value: number | null) => setFieldValue(field, value)"
           />
@@ -133,8 +133,8 @@ async function submit() {
             size="small"
             class="zzzod-task-select"
             :value="field.value == null ? undefined : String(field.value)"
-            :options="field.options"
-            :aria-label="field.title"
+            :options="taskOptions(panel, field.options)"
+            :aria-label="taskTitle(panel, field.title)"
             :disabled="disabled || submitting"
             @dropdown-visible-change="(visible: boolean) => { selectDropdownOpen = visible }"
             @change="(value: unknown) => setFieldValue(field, String(value))"
@@ -192,11 +192,11 @@ async function submit() {
         :disabled="disabled || submitting"
       />
       <div v-for="field in otherFields" :key="field.field" class="zzzod-task-field">
-        <span>{{ field.title }}</span>
+        <span>{{ taskTitle(panel, field.title) }}</span>
         <a-switch
           v-if="field.type === 'bool'"
           :checked="field.value === true"
-          :aria-label="field.title"
+          :aria-label="taskTitle(panel, field.title)"
           :disabled="disabled || submitting"
           @change="(value: unknown) => setFieldValue(field, Boolean(value))"
         />
@@ -204,7 +204,7 @@ async function submit() {
           v-else-if="field.type === 'number'"
           class="zzzod-task-number"
           :value="field.value as number"
-          :aria-label="field.title"
+          :aria-label="taskTitle(panel, field.title)"
           :disabled="disabled || submitting"
           @change="(value: number | null) => setFieldValue(field, value)"
         />
@@ -213,8 +213,8 @@ async function submit() {
           v-else
           class="zzzod-task-select"
           :value="field.value == null ? undefined : String(field.value)"
-          :options="field.options"
-          :aria-label="field.title"
+          :options="taskOptions(panel, field.options)"
+          :aria-label="taskTitle(panel, field.title)"
           :disabled="disabled || submitting"
           @change="(value: unknown) => setFieldValue(field, String(value))"
         />

@@ -27,6 +27,25 @@ const feedback = inject(operationFeedbackKey)
 if (!feedback) throw new Error('Missing ZZZ-OD operation feedback')
 const { run } = feedback
 
+// The native editor and the managed-account editor describe the same game
+// fields. Reuse their catalogs; preserve unknown future native fields and values.
+function nativeLabel(field: NativeAccountField) {
+  const key: Record<string, string> = {
+    account: 'panel.account', password: 'panel.password', bilibili_account_name: 'panel.bilibiliAccount',
+    game_region: 'panel.gameRegion', game_language: 'panel.gameLanguage', game_path: 'panel.gameExecutablePath',
+  }
+  return key[field.key] ? panel.t(key[field.key]) : field.title
+}
+
+function nativeOptions(field: NativeAccountField) {
+  const group = field.key === 'game_language' ? 'language' : field.key === 'game_region' ? 'region' : null
+  return group ? field.options.map(option => {
+    const key = 'panel.' + group + '.' + option.value
+    const label = panel.t(key)
+    return label && label !== key ? { ...option, label } : option
+  }) : field.options
+}
+
 const isRequired = (key: string) => {
   if (props.values.game_region === 'cn_b') return key === 'bilibili_account_name'
   return key === 'account' || key === 'password'
@@ -57,7 +76,7 @@ function update(key: string, value: unknown) {
                 <span v-if="isRequired(field.key)" class="zzzod-required-mark" aria-hidden="true">
                   *
                 </span>
-                {{ field.title }}
+                {{ nativeLabel(field) }}
                 <a-tooltip v-if="isRequired(field.key)" :title="t('accountRequiredTip')">
                   <QuestionCircleOutlined class="zzzod-help-icon" />
                 </a-tooltip>
@@ -87,7 +106,7 @@ function update(key: string, value: unknown) {
               v-bind="selectPopupProps"
               v-else-if="field.options.length"
               :value="values[field.key] ?? undefined"
-              :options="field.options"
+              :options="nativeOptions(field)"
               size="large"
               style="width: 100%"
               :disabled="disabled"

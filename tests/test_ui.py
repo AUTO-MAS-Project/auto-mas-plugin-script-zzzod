@@ -349,3 +349,45 @@ def test_wheel_contains_ui_and_locales(tmp_path, monkeypatch):
         )
         for path in assets:
             assert archive.read(path) == (PACKAGE.parent / path).read_bytes()
+
+
+@pytest.mark.parametrize("locale", LOCALES)
+async def test_all_builtin_task_editor_text_resolves_in_host_catalog(locale):
+    from zzzod_adapter.tools.app_options import TASK_APP_FIELDS
+
+    manager = I18nManager(Config.resource_path / "i18n")
+    manager.set_package_roots({NAME: PACKAGE})
+    messages, _ = await manager.get_messages(locale)
+    catalog = messages["plugins"][NAME]["panel"]["taskMetadata"]
+    for fields in TASK_APP_FIELDS.values():
+        for field in fields:
+            for item in (field, *field.get("columns", [])):
+                for text in [
+                    item["title"],
+                    *(o["label"] for o in item.get("options", [])),
+                ]:
+                    resolved = catalog
+                    for part in str(text).split("."):
+                        resolved = resolved[part]
+                    assert isinstance(resolved, str) and resolved.strip(), (
+                        locale,
+                        text,
+                    )
+                    if locale == "en-US" and re.search(r"[\u3400-\u9fff]", str(text)):
+                        assert resolved != text, text
+
+
+def test_builtin_and_user_named_options_keep_separate_provenance(tmp_path, monkeypatch):
+    from zzzod_adapter.api import ZzzOdAppConfigFieldOut
+    from zzzod_adapter.tools import compendium, resolve_field_options
+
+    user_option = {"label": "随机", "value": "my-agent"}
+    monkeypatch.setattr(compendium, "agent_names", lambda _: [user_option])
+    meta = {"source": "agent_names", "options": [{"label": "随机", "value": "随机"}]}
+    options = resolve_field_options(tmp_path, meta, for_panel=True)
+    out = ZzzOdAppConfigFieldOut(field="agent", title="代理人", options=options)
+    assert [(o.builtin, o.value) for o in out.options] == [
+        (True, "随机"),
+        (False, "my-agent"),
+    ]
+    assert resolve_field_options(tmp_path, meta) == [meta["options"][0], user_option]
