@@ -2,10 +2,13 @@
 
 from dataclasses import fields
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from auto_mas_core import Config, ScriptAdapterPlugin, ScriptEntry, ScriptTypeDecl
 from auto_mas_core.adapters.script import ExecutionSessionCheckContext
+from auto_mas_core.execution_session import is_worker
+from auto_mas_core.host.utils import is_admin
 from fastapi import APIRouter
 
 from .api import panel_router, router
@@ -22,15 +25,22 @@ _api.include_router(panel_router, prefix="/api/plugin/zzzod_adapter")
 
 def _execution_session_reason(
     _config: ScriptEntry, context: ExecutionSessionCheckContext
-) -> None:
+) -> Literal["unsupported_config"] | None:
+    if context.session.kind == "local_user":
+        return "unsupported_config"
+    if context.session.kind == "child_session" and not is_admin():
+        return "unsupported_config"
     return None
 
 
 def _used_slots(script: ScriptEntry, user_ids: frozenset[str]) -> set[int]:
     from .slots import collect_used_slot_idxs
 
+    root = script.info.root_path
+    if root is None or not Path(root).is_dir():
+        raise ValueError("请设置绝区零一条龙安装目录")
     return collect_used_slot_idxs(
-        Path(script.info.root_path),
+        Path(root),
         scripts=Config.ScriptConfig,
         exclude_uids={UUID(uid) for uid in user_ids},
     )
@@ -64,6 +74,9 @@ class ZzzOdAdapter(ScriptAdapterPlugin):
     )
 
     async def pre_enable(self) -> None:
+        # 分身仅挂载本轮账号快照，删除守卫和配置持久化由主端负责。
+        if is_worker():
+            return
         self._removal = ZzzOdRemoval(get_service(Config).context)
         self._removal.bind()
 
@@ -74,5 +87,7 @@ class ZzzOdAdapter(ScriptAdapterPlugin):
             self._removal = None
 
     async def on_fail_cleanup(self, during, lifecycle_context, exc) -> None:
+        if self._removal is None:
+            return
         if Config.ScriptConfig.entry_types.get(ZzzOdConfig.__name__) is not ZzzOdConfig:
             await self.on_disable()

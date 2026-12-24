@@ -129,6 +129,24 @@ class ZzzOdContext:
             raise ValueError("账号不存在")
         return script_config, root, script_config.users[uid], uid
 
+    def account_slot(self, root: Path | None, user: ZzzOdUserConfig) -> int:
+        """旧宿主可能未回写分身槽号，只读认领当前安装中归本账号的安全槽。"""
+        bound = int(user.info.slot_idx or -1)
+        if bound > 0 or root is None:
+            return bound
+        from .slots import _allocated_slots, _reclaim_own_slot, collect_used_slot_idxs
+        from .tools.backup_archive import native_slot_idxs
+
+        if str(user.uid) not in _allocated_slots(root).values():
+            return -1
+        occupied = collect_used_slot_idxs(
+            root, scripts=self.scripts, exclude_uids={user.uid}
+        )
+        return (
+            _reclaim_own_slot(root, str(user.uid), native_slot_idxs(root), occupied)
+            or -1
+        )
+
     def slot_occupant(
         self,
         root: Path,
@@ -141,7 +159,7 @@ class ZzzOdContext:
         """判定目标实例槽当前被谁占用（返回可读描述；空闲/仅本账号时 None）。
 
         占用者可能是：指向同一份安装的其他 ZzzOd 脚本/同托管其他账号（按
-        ``info.slot_idx`` 绑定）或一条龙原生实例（按原生注册表）。绑定只算
+        绑定号和活账号台账）或一条龙原生实例（按原生注册表）。绑定只算
         指向本安装的脚本——槽目录按安装目录隔离，别的安装的同号槽互不相干。
         注册表源走原生原件（合成视图在盘时读 sidecar），与备份口径一致。
         仅本账号绑定或槽目录虽在但无人认领（孤儿槽）视为空闲——孤儿槽可被
@@ -154,32 +172,19 @@ class ZzzOdContext:
         双双跳过，槽与备份池残留）。
         """
 
-        from auto_mas_core.host.utils_common_config import (
-            archive as _utils_config_archive,
-        )
-
+        from zzzod_adapter.slots import collect_slot_owners
         from zzzod_adapter.tools import read_native_registry
 
-        # 1) 其他 ZzzOd 账号（含其他托管）按 SlotIdx 绑定占用
-        key = _utils_config_archive.config_root_key(root)
-        for script_uid, script_config in self.scripts.items():
-            if not isinstance(script_config, ZzzOdConfig):
+        # 1) 其他账号的持久绑定和未回写的分身台账槽。
+        owners = collect_slot_owners(root, scripts=self.scripts)
+        for owner in owners.get(slot, ()):
+            if exclude_same_script and owner["scriptId"] == script_id:
                 continue
-            if exclude_same_script and str(script_uid) == script_id:
+            if user_uid is not None and owner["userId"] == str(user_uid):
                 continue
-            script_root = str(script_config.info.root_path or "").strip()
-            if (
-                not script_root
-                or _utils_config_archive.config_root_key(script_root) != key
-            ):
-                continue
-            script_name = str(script_config.info.name or "未知脚本")
-            for other_uid, cfg in script_config.users.items():
-                if other_uid == user_uid:
-                    continue
-                if int(cfg.info.slot_idx or -1) == slot:
-                    user_name = str(cfg.info.name or "未知用户")
-                    return f"脚本「{script_name}」的账号「{user_name}」"
+            script_name = owner["scriptName"] or "未知脚本"
+            user_name = owner["userName"] or "未知用户"
+            return f"脚本「{script_name}」的账号「{user_name}」"
 
         # 2) 一条龙原生实例（按原生注册表）
         data = read_native_registry(root)

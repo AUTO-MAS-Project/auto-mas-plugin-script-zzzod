@@ -27,7 +27,7 @@ from auto_mas_core.host.utils import constants as _utils_constants
 from auto_mas_core.host.utils import get_logger
 from auto_mas_core.host.utils import io as _utils_io
 
-from zzzod_adapter.config import ZzzOdConfig, ZzzOdUserConfig
+from zzzod_adapter.config import ZzzOdUserConfig
 
 from .config_context import ZzzOdContext
 
@@ -196,26 +196,26 @@ class ZzzOdRecovery:
                 and rel.split("/", 1)[0].isascii()
                 and rel.split("/", 1)[0].isdigit()
             }
-            for bound_script in self.context.scripts.values():
-                if not isinstance(bound_script, ZzzOdConfig):
-                    continue
-                for bound_uid, bound_cfg in bound_script.users.items():
-                    bound_slot = int(bound_cfg.info.slot_idx or -1)
-                    if bound_slot not in backup_idxs:
-                        continue
-                    if bound_uid == uid:
-                        who = "本账号"
-                    else:
-                        who = f"脚本「{str(bound_script.info.name or '未知脚本')}」的账号「{str(bound_cfg.info.name or '未知用户')}」"
-                    raise ValueError(
-                        f"备份含原生实例 {bound_slot:02d}，已被{who}绑定为配置槽，"
-                        "恢复会覆盖其内容，已中止"
-                    )
+            from zzzod_adapter.slots import collect_slot_owners
+
+            owners = collect_slot_owners(root, scripts=self.context.scripts)
+            for bound_slot in sorted(backup_idxs.intersection(owners)):
+                owner = owners[bound_slot][0]
+                if owner["userId"] == str(uid):
+                    who = "本账号"
+                else:
+                    script_name = owner["scriptName"] or "未知脚本"
+                    user_name = owner["userName"] or "未知用户"
+                    who = f"脚本「{script_name}」的账号「{user_name}」"
+                raise ValueError(
+                    f"备份含原生实例 {bound_slot:02d}，已被{who}绑定为配置槽，"
+                    "恢复会覆盖其内容，已中止"
+                )
             restore_onedragon_backup(root, ts, snapshot_current=not force)
             logger.info(f"ZZZ-OD 账号 {uid} 已把备份 {ts} 恢复到一条龙原生配置")
             return -1
 
-        slot = int(user_cfg.info.slot_idx or -1)
+        slot = self.context.account_slot(root, user_cfg)
         if slot <= 0:
             raise ValueError("该账号还没有生成过配置备份")
         backup_dir = get_mas_backup_dir(script_id, slot, ts)
@@ -404,7 +404,7 @@ class ZzzOdRecovery:
         )
 
         _, root, user_cfg, uid = self.context.user(script_id, user_id)
-        slot = int(user_cfg.info.slot_idx or -1)
+        slot = self.context.account_slot(root, user_cfg)
         # 来源校验必须先于存底物化：自身槽不能既作母版又被页面字段覆盖。
         if slot > 0 and int(instance_idx) == slot:
             raise ValueError("不能从当前账号绑定的 MAS 槽导入配置")
@@ -501,7 +501,7 @@ class ZzzOdRecovery:
         # 均不经 MAS 账号字段承载，直接对齐到绑定槽（注入运行的实例目录）；
         # 用户尚无绑定槽时按全局查重分配（语义与运行注入的 ensure_user_slot
         # 一致）。来源缺失的文件对齐为删除 = 沿用 zzz-od 默认
-        slot = int(user_cfg.info.slot_idx or -1)
+        slot = self.context.account_slot(root, user_cfg)
         if slot <= 0:
             slot = await ensure_user_slot(
                 root,
@@ -704,7 +704,7 @@ class ZzzOdRecovery:
             }
 
         _, root, user_cfg, _ = self.context.user(script_id, user_id)
-        slot = int(user_cfg.info.slot_idx or -1)
+        slot = self.context.account_slot(root, user_cfg)
         if slot <= 0:
             raise ValueError("该账号还没有生成过配置备份")
         backup = get_mas_backup_dir(script_id, slot, ts)

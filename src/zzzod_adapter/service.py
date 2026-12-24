@@ -295,7 +295,7 @@ class ZzzOdService:
             slot = int(instance_idx)
         else:
             _, root, user_cfg, _ = self.context.user(script_id, user_id)
-            slot = int(user_cfg.info.slot_idx or -1)
+            slot = self.context.account_slot(root, user_cfg)
         current = read_app_config(root, slot, app_id) if slot > 0 else {}
         # 预备编队等选项随槽而异（team.yml 在实例目录），无槽时无动态选项
         config_dir = instance_dir(root, slot) if slot > 0 else None
@@ -524,7 +524,7 @@ class ZzzOdService:
             slot = int(instance_idx)
         else:
             _, root, user_cfg, _ = self.context.user(script_id, user_id)
-            slot = int(user_cfg.info.slot_idx or -1)
+            slot = self.context.account_slot(root, user_cfg)
 
         teams = []
         if slot > 0:

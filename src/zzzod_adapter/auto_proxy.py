@@ -84,7 +84,7 @@ from .log_nodes import (
     TERMINAL_PATTERN,
     ZzzOdNodes,
 )
-from .slots import collect_used_slot_idxs, ensure_user_slot, recycle_unbound_slots
+from .slots import allocate_batch_slots, prepare_occupied_slots
 from .tools import (
     INSTANCE_RUN_ALL,
     INSTANCE_RUN_CURRENT,
@@ -656,43 +656,46 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         backup_base = (
             Path.cwd() / "data" / self.script_info.script_id / "Temp" / "InstanceBackup"
         )
-        # 闪退自愈：上次运行/会话若残留合成视图，先还原原生注册表
-        restore_instance_view(self.script_root_path)
-        # 归档点：一条龙原生配置快照（one_dragon.yml + 原生实例目录）——
-        # 必须在 ensure_user_slot（可能注册新槽）与合成视图写入之前，
-        # 捕获的是未被本次 MAS 操作触碰的原生状态；MAS 槽快照在下方循环内逐槽归档
-        try:
-            archive_onedragon_backup(self.script_root_path)
-        except Exception as e:
-            logger.opt(exception=True).warning(f"归档 ZZZ-OD 原生配置快照失败: {e}")
+
+        # 闪退自愈：上次运行/会话若残留合成视图，先还原原生注册表；
+        # 归档点放在槽回收与合成视图写入之前，经受管工作线程执行，
+        # 取消时等线程退出或由 installation_access 延后放锁，避免重叠读写。
+        def _restore_and_archive(cancelled) -> None:
+            restore_instance_view(self.script_root_path)
+            if cancelled.is_set():
+                return
+            try:
+                archive_onedragon_backup(self.script_root_path)
+            except Exception as error:
+                logger.opt(exception=True).warning(
+                    f"归档 ZZZ-OD 原生配置快照失败: {error}"
+                )
+
+        await script_install.run_worker(_restore_and_archive)
         if self._used_slots is not None:
-            # 执行器仅持有本批账号。归属从主机读取，自动回收留给拥有完整台账的主机。
+            # 主端同步 RPC 只读占用号，目录回收留给本地运行和配置会话。
             used_idxs = await self._used_slots([str(u.user_id) for u, _, _ in users])
         else:
-            # 孤儿槽回收：一条龙注册表里没有、也没有任何 ZzzOd 用户绑定的
-            # config/NN 是「分配过、用户/脚本已删」的残留——GUI 看不见也删不掉，
-            # 不收就永久占号。放在 ensure_user_slot 之前：腾出的号本轮即可复用；
-            # 原生配置快照已归档在前，回收后仍可找回（整目录拷贝+删除，线程里跑）
-            await asyncio.to_thread(
-                recycle_unbound_slots,
-                self.script_root_path,
-                scripts=Config.ScriptConfig,
-                exclude_script_id=self.script_info.script_id,
-            )
-            used_idxs = collect_used_slot_idxs(
-                self.script_root_path,
-                scripts=Config.ScriptConfig,
-                exclude_uids={uuid.UUID(u.user_id) for u, _, _ in users},
-            )
 
+            def _prepare_slots(cancelled) -> set[int]:
+                if cancelled.is_set():
+                    return set()
+                return prepare_occupied_slots(
+                    self.script_root_path,
+                    scripts=Config.ScriptConfig,
+                    script_id=self.script_info.script_id,
+                    exclude_uids={uuid.UUID(u.user_id) for u, _, _ in users},
+                )
+
+            used_idxs = await script_install.run_worker(_prepare_slots)
+        slots = await allocate_batch_slots(
+            self.script_root_path,
+            tuple(cfg for _, cfg, _ in users),
+            used_idxs,
+            script_id=self.script_info.script_id,
+        )
         for user_item, cfg, apps in users:
-            slot = await ensure_user_slot(
-                self.script_root_path,
-                cfg,
-                used_idxs,
-                script_id=self.script_info.script_id,
-                owner_uid=user_item.user_id,
-            )
+            slot = slots[user_item.user_id]
             backup_dir = backup_base / f"{slot:02d}"
             if instance_dir(self.script_root_path, slot).is_dir():
                 backup_instance(self.script_root_path, slot, backup_dir)

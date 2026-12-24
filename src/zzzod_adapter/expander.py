@@ -65,7 +65,9 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                     if isinstance(entry, ZzzOdUserConfig):
                         mode = entry.notify.push_log_mode
                 summary = SessionSummary(
-                    reason="worker_error", nodes=(), detail="未能开始节点采集"
+                    reason="worker_error",
+                    nodes=tuple(user.log_analysis.nodes),
+                    detail="节点采集未正常结束",
                 )
                 await user.record_log_analysis(summary)
                 if mode is not None:
@@ -155,6 +157,16 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                 raise ValueError("一条龙不支持当前执行模式")
 
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
+        try:
+            await self._dispatch_batch(users)
+        except asyncio.CancelledError:
+            # 快照、设备或前一组运行中取消时，后续账号还没有 worker 负责收尾。
+            for user in users:
+                if user.status in ("等待", "运行"):
+                    await user.set_state(status="已取消")
+            raise
+
+    async def _dispatch_batch(self, users: tuple[TaskUserItem, ...]) -> None:
         if (
             self.task_info.mode != TaskMode.AUTO_PROXY
             or self.script_config.game_options.account_switch != "多实例切换"
