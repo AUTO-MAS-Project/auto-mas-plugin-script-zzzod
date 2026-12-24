@@ -123,6 +123,9 @@ from .tools import (
 
 logger = get_logger("ZZZ-OD 自动代理")
 
+_GRACEFUL_EXIT_TIMEOUT_SECONDS = 5.0
+_GRACEFUL_EXIT_POLL_SECONDS = 0.2
+
 # 游戏本体进程名：MAS 侧关闭游戏按进程名结束（游戏由启动器拉起，可能不在
 # 启动器进程树内，进程管理器跟踪不到）
 _ZZZ_GAME_PROCESS = "ZenlessZoneZero.exe"
@@ -1811,6 +1814,44 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             and self.script_config.run.failure_replay_enabled,
         )
 
+    async def _wait_for_launcher_exit(self) -> bool:
+        # 按路径覆盖 PyInstaller 父子进程，避免管理器在目标退出后重新搜索。
+        stopped = getattr(process, "is_process_stopped", None)
+        if stopped is None or self.launcher_exe_path is None:
+            return False
+        try:
+            async with asyncio.timeout(_GRACEFUL_EXIT_TIMEOUT_SECONDS):
+                while not await stopped(self.launcher_exe_path):
+                    if self.cancelled:
+                        return False
+                    await asyncio.sleep(_GRACEFUL_EXIT_POLL_SECONDS)
+                clear = getattr(self.launcher_process_manager, "clear", None)
+                if clear is not None:
+                    await clear()
+                logger.info("ZZZ-OD 启动器已自行退出")
+                return True
+        except TimeoutError:
+            return False
+        except Exception as e:
+            logger.warning(f"等待 ZZZ-OD 启动器退出失败: {e}")
+            return False
+
+    async def _stop_after_run(self) -> None:
+        try:
+            exited = (
+                self.run_complete
+                and not self.cancelled
+                and await self._wait_for_launcher_exit()
+            )
+        except asyncio.CancelledError:
+            await self.kill_managed_process(kill_game=self._mas_should_close_game())
+            raise
+        if not exited:
+            await self.kill_managed_process(kill_game=self._mas_should_close_game())
+        elif self._mas_should_close_game():
+            point(self, "stop_game")
+            await self._kill_game_process()
+
     async def _finish_run(self) -> None:
 
         # 结束时先清理进程与监控（正常结束/失败/超时/手动中止都走这里——
@@ -1819,7 +1860,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             with suppress(Exception):
                 await self.log_monitor.stop()
         async with self._replay_before_stop():
-            await self.kill_managed_process(kill_game=self._mas_should_close_game())
+            await self._stop_after_run()
         await self._publish_log_nodes()
         group_slots = tuple(self._slot_users.items()) if self._multi_ran else ()
         restore_failed = await self._restore_injection()

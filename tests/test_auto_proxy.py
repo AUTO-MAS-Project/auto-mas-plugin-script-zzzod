@@ -738,6 +738,75 @@ async def test_prepare_respects_device_and_management(
         resolve.assert_not_called()
 
 
+@pytest.fixture
+def stop_worker(monkeypatch, tmp_path):
+    worker = object.__new__(auto_proxy.ZzzOdAutoProxyWorker)
+    worker.run_complete = True
+    worker.cancelled = False
+    worker.launcher_exe_path = tmp_path / "launcher.exe"
+    manager = SimpleNamespace(clear=AsyncMock(), kill=AsyncMock())
+    worker.launcher_process_manager = manager
+    worker._mas_should_close_game = Mock(return_value=True)
+    worker._kill_game_process = AsyncMock()
+    monkeypatch.setattr(auto_proxy, "point", Mock())
+    monkeypatch.setattr(
+        auto_proxy,
+        "process",
+        SimpleNamespace(
+            is_process_stopped=AsyncMock(return_value=False), kill_process=AsyncMock()
+        ),
+    )
+    return worker
+
+
+async def test_success_waits_for_launcher_and_closes_game(stop_worker, monkeypatch):
+    monkeypatch.setattr(auto_proxy, "_GRACEFUL_EXIT_POLL_SECONDS", 0)
+    auto_proxy.process.is_process_stopped.side_effect = [False, True]
+
+    await stop_worker._stop_after_run()
+
+    assert auto_proxy.process.is_process_stopped.await_count == 2
+    stop_worker.launcher_process_manager.clear.assert_awaited_once()
+    stop_worker.launcher_process_manager.kill.assert_not_awaited()
+    auto_proxy.process.kill_process.assert_not_awaited()
+    stop_worker._kill_game_process.assert_awaited_once()
+
+
+@pytest.mark.parametrize(
+    ("complete", "cancelled", "polls"),
+    [(True, False, 1), (False, False, 0), (True, True, 0)],
+    ids=["timeout", "failed", "cancelled"],
+)
+async def test_stop_forces_launcher_exit(
+    stop_worker, monkeypatch, complete, cancelled, polls
+):
+    monkeypatch.setattr(auto_proxy, "_GRACEFUL_EXIT_TIMEOUT_SECONDS", 0.01)
+    stop_worker.run_complete = complete
+    stop_worker.cancelled = cancelled
+
+    await stop_worker._stop_after_run()
+
+    assert auto_proxy.process.is_process_stopped.await_count == polls
+    stop_worker.launcher_process_manager.kill.assert_awaited_once()
+    auto_proxy.process.kill_process.assert_awaited_once_with(
+        stop_worker.launcher_exe_path
+    )
+    stop_worker._kill_game_process.assert_awaited_once()
+
+
+async def test_cancel_during_exit_wait_kills_then_reraises(stop_worker):
+    auto_proxy.process.is_process_stopped.side_effect = asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await stop_worker._stop_after_run()
+
+    stop_worker.launcher_process_manager.kill.assert_awaited_once()
+    auto_proxy.process.kill_process.assert_awaited_once_with(
+        stop_worker.launcher_exe_path
+    )
+    stop_worker._kill_game_process.assert_awaited_once()
+
+
 async def test_game_window_matches_selected_executable(monkeypatch, tmp_path):
     worker = object.__new__(auto_proxy.ZzzOdAutoProxyWorker)
     worker.game_exe_path = tmp_path / "ZenlessZoneZero.exe"
