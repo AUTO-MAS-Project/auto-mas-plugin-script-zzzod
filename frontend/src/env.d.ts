@@ -19,8 +19,7 @@ declare module '@auto-mas/host' {
   export interface PluginPanelChange {
     group: string
     field: string
-    /** SDK 现为 PluginPanelValue；运行时 PluginUiChange.value 是 unknown。差异留给专门类型项，本轮不改签名。 */
-    value: PluginPanelValue
+    value: unknown
   }
 
   export interface PluginPanelTarget {
@@ -40,17 +39,9 @@ declare module '@auto-mas/host' {
     data: T & { code?: number; message?: string; detail?: string }
   }
 
-  /**
-   * SDK 现为本结构。运行时 PluginUiSaveResult 是判别联合：
-   *   成功：{ ok: true; readbackRevision?: number }
-   *   失败：{ ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
-   * 差异留给专门类型项，本轮不改签名。
-   */
-  export interface PluginPanelSaveResult {
-    ok: boolean
-    code?: string
-    message?: string
-  }
+  export type PluginPanelSaveResult =
+    | { ok: true; readbackRevision?: number }
+    | { ok: false; code: string; message: string; fieldErrors?: Record<string, string> }
 
   export interface PluginPanelPickPathOptions {
     mode: 'file' | 'folder'
@@ -74,15 +65,31 @@ declare module '@auto-mas/host' {
     danger?: boolean
   }
 
-  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口对齐。 */
+  export interface PluginPanelComponentArtifact {
+    kind: 'control' | 'block'
+    entry: string
+  }
+
+  /** 页面挂载信息，与宿主 FrontendSurfaceMount 及已解析的入口或蓝图对齐。 */
   export interface PluginPanelMount {
     pageId: string
     pluginName: string
     revision: string
     activationId: string
-    artifacts: Record<string, { entry: string; panelApi: number; styles?: string[] }>
-    entry: string
+    artifacts: Record<
+      string,
+      {
+        entry?: string | null
+        panelApi: number
+        styles?: string[]
+        components?: Record<string, PluginPanelComponentArtifact>
+        blueprint?: Array<import('@auto-mas/controls').BlueprintNode>
+      }
+    >
+    entry?: string
     styles?: string[]
+    components?: Record<string, PluginPanelComponentArtifact>
+    blueprint?: Array<import('@auto-mas/controls').BlueprintNode>
   }
 
   /** 运行时已有。translate() 的入参。 */
@@ -113,6 +120,7 @@ declare module '@auto-mas/host' {
     ordered?: boolean
     endpoint?: string | null
     option_source?: string
+    /** 选项请求的参数名到字段路径（组.字段）的映射。$uid 仅表示当前配置的 uid，不是字段路径。 */
     depends_on?: Record<string, string>
     action_ref?: string
     plan_type?: string
@@ -152,8 +160,7 @@ declare module '@auto-mas/host' {
     readonly groups: ComputedRef<PluginPanelGroup[]>
     readonly configRevision: ComputedRef<number>
     /**
-     * 以下五个字段 SDK 现为可选；运行时均为必填 ComputedRef。
-     * 差异留给专门类型项，本轮不改签名。
+     * 以下五个字段在运行时均为必填 ComputedRef；SDK 暂保留可选以兼容既有插件。
      */
     readonly scriptName?: ComputedRef<string>
     readonly scriptType?: ComputedRef<string>
@@ -177,18 +184,22 @@ declare module '@auto-mas/host' {
       path: string,
       body?: unknown
     ) => Promise<PluginPanelRequestResult<T>>
+    /** 启用 Checkpoint 的编辑页将普通输入暂存，旧宿主不提供此字段。 */
+    readonly editPhase?: 'draft'
+    /** 在依赖最新配置的业务动作前调用，返回 false 时必须停止动作。 */
+    checkpoint?: () => Promise<boolean>
     saveConfig: (
       changes: PluginPanelChange[],
       phase?: 'draft' | 'commit'
     ) => Promise<PluginPanelSaveResult>
     /**
-     * 切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
+     * 切换子页、切换账号、离开配置编辑页或正常关闭应用前执行。返回 false 拦截，返回 true 放行。
      * 返回手动注销函数；面板卸载、重载或降级时由宿主自动清理。
-     * 单次离页/关窗中所有插件守卫共用 10 秒总超时预算：单个守卫抛错时记录错误、关闭其守卫弹窗并继续后续守卫；总预算耗尽时记录错误、关闭本次插件守卫弹窗并跳过剩余插件守卫（宿主保存队列、未保存草稿确认与原生会话停止仍照常保护）。
+     * 单次离页或关窗中所有插件守卫共用 10 秒。守卫抛错或超时时，宿主中止本次离开，关闭守卫弹窗并保留草稿。
      * 如需在守卫内弹确认，请使用入参 `context.confirm` 并尊重 `context.signal`（勿用面板级 `panel.confirm`）；仍建议以冲刷在途写入与快速校验为主，避免长耗时交互确认。
      * 旧宿主或未接入离页守卫的宿主容器中为 undefined。
      */
-    registerBeforeLeave?: (guard: PluginPanelLeaveGuard) => () => void
+    registerBeforeLeave?: (guard: PluginPanelLeaveGuard, options?: { checkpoint?: boolean }) => () => void
     runAction: (
       group: string,
       field: string
@@ -196,6 +207,7 @@ declare module '@auto-mas/host' {
     pickPath: (options: PluginPanelPickPathOptions) => Promise<PluginPanelPickPathResult>
     confirm: (options: PluginPanelConfirmOptions) => Promise<{ confirmed: boolean }>
     notify: (severity: PluginPanelSeverity, message: string) => void
+    /** 进入子页和返回主编辑页都会先保存。守卫拒绝或保存失败时停留在原页。 */
     openPage: (pageId: string, query?: Record<string, string>) => void
     back: () => void
     /** 使用系统默认应用打开 HTTP(S) 或邮件链接。 */
@@ -212,7 +224,7 @@ declare module '@auto-mas/host' {
   }
 
   /**
-   * 由宿主的 __AUTO_MAS_HOST__.host 提供，与第一刀 CUT 同批交付。
+   * 由宿主的 __AUTO_MAS_HOST__.host 提供。
    *
    * - 入参必须是宿主已经注入的 panel，禁止在内部重新 fetch 配置。
    * - 返回值就是 PluginPanelContext，同一写入口仍是 saveConfig。
@@ -233,7 +245,10 @@ declare module '@auto-mas/host' {
     }
 
   export function usePanel<T extends object>(panel: GamePanelContext<T>): GamePanelContext<T>
-  export function usePanel(panel: PluginPanelContext): PluginPanelContext
+  export function usePanel(
+    panel: PluginPanelContext,
+    options?: { checkpoint?: boolean }
+  ): PluginPanelContext
 }
 
 declare module '@auto-mas/ui' {
@@ -418,6 +433,29 @@ declare module '@auto-mas/ui' {
       change: [value: number | null]
       blur: []
       step: []
+    }
+  >
+  export type OptionCapsuleValue = string | number | boolean
+  export interface OptionCapsuleOption {
+    label: string
+    value: OptionCapsuleValue
+    disabled?: boolean
+    badge?: string
+    hint?: string
+  }
+  export const OptionCapsule: UiComponent<
+    {
+      value?: OptionCapsuleValue | null
+      options: readonly OptionCapsuleOption[]
+      size?: 'middle' | 'small'
+      variant?: 'filled' | 'subtle'
+      block?: boolean
+      disabled?: boolean
+      ariaLabel?: string
+    },
+    {
+      'update:value': [value: OptionCapsuleValue]
+      change: [value: OptionCapsuleValue]
     }
   >
   export const PageHeader: UiComponent<
@@ -606,7 +644,10 @@ declare module '@auto-mas/blocks' {
     }
   >
   /** 账号面的 info 分组使用宿主默认账号布局；其他分组保留声明式布局。 */
-  export const DeclarativeGroup: DefineSetupFnComponent<PanelProps & { groups: string[] }>
+  export const DeclarativeGroup: DefineSetupFnComponent<
+    PanelProps & { groups: string[]; registry?: import('@auto-mas/controls').PanelRegistry }
+  >
+  export const ExecutionSessionBlock: DefineSetupFnComponent<PanelProps>
   export const GameBindingBlock: DefineSetupFnComponent<PanelProps>
   export const NotifyBlock: DefineSetupFnComponent<PanelProps>
   export const ScriptHooksBlock: DefineSetupFnComponent<PanelProps>
@@ -614,12 +655,11 @@ declare module '@auto-mas/blocks' {
 }
 
 /**
- * createCustomControl 等可选接口的类型。
- * 这不是与 @auto-mas/ui、@auto-mas/blocks 并列的第三层零件，也不是地基。
- * 插件常规页面不要依赖本模块作为分层基础。
+ * createCustomControl、组件池与蓝图等可选接口的类型。
  */
 declare module '@auto-mas/controls' {
-  import type { Component } from 'vue'
+  import type { Component, InjectionKey } from 'vue'
+  import type { PluginPanelContext } from '@auto-mas/host'
   export type PluginControlValueType = 'string' | 'number' | 'boolean' | 'array' | 'object' | 'any'
   export interface CustomControlSpec {
     name: string
@@ -627,9 +667,43 @@ declare module '@auto-mas/controls' {
     valueType: PluginControlValueType
     validateValue?: (value: unknown) => boolean
   }
+  export type RegisteredEntry =
+    | { kind: 'control'; component: Component }
+    | { kind: 'block'; component: Component }
+  export interface PanelRegistry {
+    register(name: string, entry: RegisteredEntry): void
+    registerControl(name: string, component: Component): void
+    registerBlock(name: string, component: Component): void
+    resolve(name: string): RegisteredEntry | undefined
+    resolveControl(name: string): Component | undefined
+    resolveBlock(name: string): Component | undefined
+    has(name: string): boolean
+    names(): string[]
+    extend(): PanelRegistry
+  }
+  export interface BlueprintNode {
+    use: string
+    key?: string
+    group?: string
+    field?: string
+    showWhen?: Record<string, Array<string | number | boolean>>
+    span?: number
+    props?: Record<string, unknown>
+  }
+  export class PluginControlContractError extends Error {
+    readonly code: string
+    readonly controlName: string
+    readonly expected: string
+    constructor(code: string, controlName: string, message: string, expected: string)
+  }
   export const DEFAULT_DROPDOWN_LIST_HEIGHT: number
   export const DEFAULT_DROPDOWN_OVERLAY_STYLE: Readonly<{ maxHeight: string; overflowY: string }>
   export const DeclarativeControl: Component
+  export const BlueprintRenderer: Component
+  export const PANEL_REGISTRY_KEY: InjectionKey<PanelRegistry>
+  export const PANEL_CONTEXT_KEY: InjectionKey<PluginPanelContext>
+  export function createPanelRegistry(parent?: PanelRegistry): PanelRegistry
+  export function createHostRegistry(blocks: Record<string, Component>): PanelRegistry
   export function resolvePluginPopupContainer(triggerNode?: HTMLElement): HTMLElement
   export function createCustomControl(spec: CustomControlSpec): Component
 }
