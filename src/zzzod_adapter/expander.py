@@ -158,7 +158,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
 
     async def dispatch_users(self, users: tuple[TaskUserItem, ...]) -> None:
         try:
-            await self._dispatch_batch(users)
+            await self._dispatch_zzzod_users(users)
         except asyncio.CancelledError:
             # 快照、设备或前一组运行中取消时，后续账号还没有 worker 负责收尾。
             for user in users:
@@ -166,7 +166,7 @@ class ZzzOdExpander(UserExpander[ZzzOdConfig]):
                     await user.set_state(status="已取消")
             raise
 
-    async def _dispatch_batch(self, users: tuple[TaskUserItem, ...]) -> None:
+    async def _dispatch_zzzod_users(self, users: tuple[TaskUserItem, ...]) -> None:
         if (
             self.task_info.mode != TaskMode.AUTO_PROXY
             or self.script_config.game_options.account_switch != "多实例切换"
