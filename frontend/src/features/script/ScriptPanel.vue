@@ -242,7 +242,7 @@ const replayHint = computed(() =>
               v-model:value="game.arguments"
               size="large"
               :placeholder="t('gameArgumentsPlaceholder')"
-              :disabled="disabled || !game.enabled"
+              :disabled="disabled || !game.enabled || !game.launch_before_task"
               @blur="commitArguments"
               @press-enter="commitArguments"
             />

@@ -94,7 +94,7 @@
   "plugins.zzzod_adapter.panel.fullScreenFullscreen": "全屏",
   "plugins.zzzod_adapter.panel.fullScreenWindowed": "視窗化",
   "plugins.zzzod_adapter.panel.gameArguments": "啟動引數",
-  "plugins.zzzod_adapter.panel.gameArgumentsHint": "啟動遊戲時附加的命令列引數。",
+  "plugins.zzzod_adapter.panel.gameArgumentsHint": "僅在開啟「任務前啟動遊戲」且由 MAS 啟動遊戲時生效。遊戲已在執行時不會套用。由一條龍啟動時，以一條龍的啟動設定為準。",
   "plugins.zzzod_adapter.panel.gameArgumentsPlaceholder": "例如 -screen-width 1920 -screen-height 1080",
   "plugins.zzzod_adapter.panel.gameConfiguration": "遊戲配置",
   "plugins.zzzod_adapter.panel.gameLanguage": "遊戲語言",

@@ -94,7 +94,7 @@
   "plugins.zzzod_adapter.panel.fullScreenFullscreen": "Fullscreen",
   "plugins.zzzod_adapter.panel.fullScreenWindowed": "Windowed",
   "plugins.zzzod_adapter.panel.gameArguments": "Launch arguments",
-  "plugins.zzzod_adapter.panel.gameArgumentsHint": "Extra command line arguments used when launching the game.",
+  "plugins.zzzod_adapter.panel.gameArgumentsHint": "These arguments apply only when “Launch the game before the task” is on and MAS starts the game. They do not affect a running game. OneDragon uses its own settings when it starts the game.",
   "plugins.zzzod_adapter.panel.gameArgumentsPlaceholder": "e.g. -screen-width 1920 -screen-height 1080",
   "plugins.zzzod_adapter.panel.gameConfiguration": "Game configuration",
   "plugins.zzzod_adapter.panel.gameLanguage": "Game language",
