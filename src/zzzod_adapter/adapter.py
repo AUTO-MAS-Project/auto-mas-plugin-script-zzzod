@@ -2,13 +2,11 @@
 
 from dataclasses import fields
 from pathlib import Path
-from typing import Literal
 from uuid import UUID
 
 from auto_mas_core import Config, ScriptAdapterPlugin, ScriptEntry, ScriptTypeDecl
 from auto_mas_core.adapters.script import ExecutionSessionCheckContext
 from auto_mas_core.execution_session import is_worker
-from auto_mas_core.host.utils import is_admin
 from fastapi import APIRouter
 
 from .api import panel_router, router
@@ -24,12 +22,8 @@ _api.include_router(panel_router, prefix="/api/plugin/zzzod_adapter")
 
 
 def _execution_session_reason(
-    _config: ScriptEntry, context: ExecutionSessionCheckContext
-) -> Literal["unsupported_config"] | None:
-    if context.session.kind == "local_user":
-        return "unsupported_config"
-    if context.session.kind == "child_session" and not is_admin():
-        return "unsupported_config"
+    _config: ScriptEntry, _context: ExecutionSessionCheckContext
+) -> None:
     return None
 
 

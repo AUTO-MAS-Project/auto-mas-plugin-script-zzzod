@@ -13,37 +13,20 @@ from zzzod_adapter.config import ZzzOdConfig
 
 
 @pytest.mark.asyncio
-async def test_execution_session_permission_and_default(monkeypatch):
+async def test_execution_session_permission_and_default():
     config = ZzzOdConfig.build()
     assert config.execution_session.target == "main"
-    local = ExecutionSessionSpec.resolve("main", "local_user:test")
-    assert (
-        await ZzzOdAdapter.decl.execution_session_reason(
-            config, ExecutionSessionCheckContext(local)
+    for spec in (
+        ExecutionSessionSpec(),
+        ExecutionSessionSpec.resolve("main", "child_session"),
+        ExecutionSessionSpec.resolve("main", "local_user:test"),
+    ):
+        assert (
+            await ZzzOdAdapter.decl.execution_session_reason(
+                config, ExecutionSessionCheckContext(spec)
+            )
+            is None
         )
-        == "unsupported_config"
-    )
-    child = ExecutionSessionSpec.resolve("main", "child_session")
-    monkeypatch.setattr("zzzod_adapter.adapter.is_admin", lambda: False)
-    assert (
-        await ZzzOdAdapter.decl.execution_session_reason(
-            config, ExecutionSessionCheckContext(ExecutionSessionSpec())
-        )
-        is None
-    )
-    assert (
-        await ZzzOdAdapter.decl.execution_session_reason(
-            config, ExecutionSessionCheckContext(child)
-        )
-        == "unsupported_config"
-    )
-    monkeypatch.setattr("zzzod_adapter.adapter.is_admin", lambda: True)
-    assert (
-        await ZzzOdAdapter.decl.execution_session_reason(
-            config, ExecutionSessionCheckContext(child)
-        )
-        is None
-    )
 
 
 @pytest.mark.asyncio
