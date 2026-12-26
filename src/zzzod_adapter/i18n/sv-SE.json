@@ -94,7 +94,7 @@
   "plugins.zzzod_adapter.panel.fullScreenFullscreen": "Helskärm",
   "plugins.zzzod_adapter.panel.fullScreenWindowed": "Fönster",
   "plugins.zzzod_adapter.panel.gameArguments": "Startargument",
-  "plugins.zzzod_adapter.panel.gameArgumentsHint": "Extra kommandoradsargument som används när du startar spelet.",
+  "plugins.zzzod_adapter.panel.gameArgumentsHint": "Argumenten gäller bara när ”Starta spelet innan uppgiften” är aktiverat och MAS startar spelet. De påverkar inte ett spel som redan körs. OneDragon använder sina egna inställningar när det startar spelet.",
   "plugins.zzzod_adapter.panel.gameArgumentsPlaceholder": "t.ex. -screen-width 1920 -screen-height 1080",
   "plugins.zzzod_adapter.panel.gameConfiguration": "Spelkonfiguration",
   "plugins.zzzod_adapter.panel.gameLanguage": "Spelspråk",

@@ -94,7 +94,7 @@
   "plugins.zzzod_adapter.panel.fullScreenFullscreen": "フルスクリーン",
   "plugins.zzzod_adapter.panel.fullScreenWindowed": "ウィンドウモード",
   "plugins.zzzod_adapter.panel.gameArguments": "起動引数",
-  "plugins.zzzod_adapter.panel.gameArgumentsHint": "ゲーム起動時に追加するコマンドライン引数です。",
+  "plugins.zzzod_adapter.panel.gameArgumentsHint": "「タスク前にゲームを起動」がオンで、MAS がゲームを起動するときのみ適用されます。起動済みのゲームには適用されません。OneDragon が起動する場合は OneDragon の設定が使われます。",
   "plugins.zzzod_adapter.panel.gameArgumentsPlaceholder": "例：-screen-width 1920 -screen-height 1080",
   "plugins.zzzod_adapter.panel.gameConfiguration": "ゲーム設定",
   "plugins.zzzod_adapter.panel.gameLanguage": "ゲーム言語",

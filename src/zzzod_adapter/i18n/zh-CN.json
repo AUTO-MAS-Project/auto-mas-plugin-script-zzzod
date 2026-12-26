@@ -94,7 +94,7 @@
   "plugins.zzzod_adapter.panel.fullScreenFullscreen": "全屏",
   "plugins.zzzod_adapter.panel.fullScreenWindowed": "窗口化",
   "plugins.zzzod_adapter.panel.gameArguments": "启动参数",
-  "plugins.zzzod_adapter.panel.gameArgumentsHint": "启动游戏时附加的命令行参数。",
+  "plugins.zzzod_adapter.panel.gameArgumentsHint": "仅在开启「任务前启动游戏」且由 MAS 启动游戏时生效。游戏已在运行时不会应用。由一条龙启动时，以一条龙的启动配置为准。",
   "plugins.zzzod_adapter.panel.gameArgumentsPlaceholder": "例如 -screen-width 1920 -screen-height 1080",
   "plugins.zzzod_adapter.panel.gameConfiguration": "游戏配置",
   "plugins.zzzod_adapter.panel.gameLanguage": "游戏语言",
