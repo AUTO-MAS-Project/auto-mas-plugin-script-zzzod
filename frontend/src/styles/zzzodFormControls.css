@@ -1,5 +1,4 @@
 @scope (.mas-plugin-root[data-plugin-id="zzzod_adapter"]) {
-  /* 表单控件形态：原生账号区块与启动参数区块共用（对齐 v5.10.0-beta.1） */
   .zzzod-form-label {
     display: inline-flex;
     align-items: center;
@@ -11,13 +10,5 @@
   .zzzod-required-mark {
     color: var(--ant-color-error);
     margin-right: 2px;
-  }
-
-  .zzzod-control-hint {
-    display: block;
-    margin-top: 6px;
-    color: var(--ant-color-text-secondary);
-    font-size: 12px;
-    line-height: 1.6;
   }
 }

@@ -54,7 +54,6 @@ async def save_native_config(
     task_toggle: dict | None = None,
     instance_run: str | None = None,
     launch_args: dict | None = None,
-    after_done: str | None = None,
 ) -> dict[str, Any]:
     """保存成功后在同一 Task 回读；读取失败不回退已写入的原生文件。"""
     service = get_service(gateway)
@@ -68,6 +67,5 @@ async def save_native_config(
         task_toggle=task_toggle,
         instance_run=instance_run,
         launch_args=launch_args,
-        after_done=after_done,
     )
     return await service.get_native_config(script_id, instance_idx)

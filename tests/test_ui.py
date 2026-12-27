@@ -221,17 +221,58 @@ async def test_editor_surfaces_and_scoped_routes(editor_host, tmp_path, monkeypa
         result = await client.post(
             "/api/scripts/user/update",
             headers=headers,
-            json={**ids, "data": {"one_dragon": {"after_done": "无"}}},
+            json={**ids, "data": {"game_options": {"game_region": "eu"}}},
         )
         assert result.status_code == result.json()["code"] == 200, result.text
         assert user.info.mode == "independent"
-        assert user.one_dragon.after_done == "无"
+        assert user.game_options.game_region == "eu"
+        assert "after_done" not in (await user.to_dict())["one_dragon"]
 
     assert not any(
         route.include_in_schema
         for route in ZzzOdAdapter.api_router.routes
         if route.path.startswith(f"{prefix}/editor/")
     )
+
+
+async def test_install_directory_save(editor_host, tmp_path, monkeypatch):
+    app, frontend = editor_host
+    monkeypatch.chdir(tmp_path)
+    script_id, script = await Config.add_script("ZzzOd")
+    root = tmp_path.with_name(f"{tmp_path.name}-installation")
+    (root / "src").mkdir(parents=True)
+    headers = {
+        "X-Plugin-Ui-Provider": NAME,
+        "X-Plugin-Ui-Activation": frontend.activation_id,
+        "X-Plugin-Ui-Page": "script",
+    }
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test", headers=headers
+    ) as client:
+
+        async def save(path):
+            response = await client.post(
+                "/api/scripts/update",
+                json={
+                    "scriptId": str(script_id),
+                    "data": {"info": {"root_path": str(path)}},
+                },
+            )
+            assert response.status_code == 200
+            return response.json()
+
+        (root / "OneDragon-Launcher.exe").touch()
+        assert (await save(root))["code"] == 200
+        other = root / "other"
+        (other / "src").mkdir(parents=True)
+        rejected = await save(other)
+        assert rejected["status"] == "error"
+        assert "info.root_path" in rejected["fieldErrors"]
+        assert script.info.root_path == root
+
+        (other / "OneDragon-RuntimeLauncher.exe").touch()
+        assert (await save(other))["code"] == 200
+        assert script.info.root_path == other
 
 
 async def test_panel_translations_use_plugin_namespace():

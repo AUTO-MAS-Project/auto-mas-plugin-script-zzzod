@@ -124,3 +124,46 @@ async def test_activate_legacy_accounts(monkeypatch, credentials):
     if credentials is not None:
         assert reloaded.users[uid].info.id == login
         assert reloaded.users[uid].info.password == password
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "options",
+    [
+        {
+            "Game": {
+                "Enabled": False,
+                "AccountSwitch": "多实例切换",
+                "CloseOnFinish": True,
+            }
+        },
+        {
+            "game_options": {
+                "enabled": False,
+                "launch_before_task": False,
+                "account_switch": "多实例切换",
+                "close_on_finish": True,
+                "wait_time": 33,
+                "arguments": "test",
+                "path": None,
+            }
+        },
+    ],
+)
+async def test_migrate_game_management(options):
+    config = ZzzOdConfig.build(payload=options)
+    await config.activate()
+    assert config.run.account_switch == "多实例切换"
+    assert not config.run.close_on_manual_stop
+    saved = await config.to_dict()
+    assert "Game" not in saved and "game_options" not in saved
+    assert saved["run"]["account_switch"] == "多实例切换"
+    reloaded = ZzzOdConfig.build(
+        payload={
+            **options,
+            "run": {"account_switch": "单实例切换", "close_on_manual_stop": True},
+        }
+    )
+    await reloaded.activate()
+    assert reloaded.run.account_switch == "单实例切换"
+    assert reloaded.run.close_on_manual_stop

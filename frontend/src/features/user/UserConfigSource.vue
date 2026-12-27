@@ -38,7 +38,6 @@ const configModeAlert = computed(() =>
 <template>
   <ConfigSourceBlock
     :panel="panel"
-    embedded
     :show-actions="true"
     :show-quick-config="false"
     :options="configModeOptions"

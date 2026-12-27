@@ -3,18 +3,6 @@
 @import './zzzodTaskCapsule.css';
 
 @scope (.mas-plugin-root[data-plugin-id="zzzod_adapter"]) {
-  .zzzod-page {
-    display: flex;
-    flex-direction: column;
-    gap: 20px;
-  }
-
-  .zzzod-panel {
-    display: flex;
-    flex-direction: column;
-    gap: 16px;
-  }
-
   .zzzod-section-desc {
     margin: 0 0 12px;
     color: var(--ant-color-text-secondary);

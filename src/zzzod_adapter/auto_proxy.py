@@ -23,6 +23,7 @@ import json
 import os
 import time
 import uuid
+from collections import Counter
 from contextlib import AsyncExitStack, ExitStack, suppress
 from dataclasses import dataclass, replace
 from datetime import datetime
@@ -43,15 +44,12 @@ from auto_mas_core.host.models_schema import (
 )
 from auto_mas_core.host.models_task import LogRecord, SessionSummary, TaskUserItem
 from auto_mas_core.host.services import execute_script_task, script_install
-from auto_mas_core.host.task_client import ClientProcess, client_executable_path
-from auto_mas_core.host.task_process_context import has_process_window
 from auto_mas_core.host.task_proxy_helpers import (
     CONFIG_BASE_INDEPENDENT,
     CONFIG_BASE_NATIVE,
     CONFIG_BASE_SHARED,
     push_dispatch_log,
     read_config_base,
-    split_args,
     user_uses_native_base,
 )
 from auto_mas_core.host.utils import (
@@ -63,7 +61,6 @@ from auto_mas_core.host.utils import (
     process,
     wait_process_window_ready,
 )
-from auto_mas_core.host.utils_common_process_runner import create_subprocess
 from auto_mas_core.log_flow import LogAnalysis, LogMonitor, analyze_logs
 
 from .config import ZzzOdUserConfig
@@ -106,7 +103,6 @@ from .tools import (
     list_instances,
     normalize_app_group_entries,
     read_game_account,
-    read_native_after_done,
     restore_instance,
     restore_instance_view,
     restore_plan_run_times,
@@ -125,11 +121,6 @@ logger = get_logger("ZZZ-OD 自动代理")
 
 _GRACEFUL_EXIT_TIMEOUT_SECONDS = 5.0
 _GRACEFUL_EXIT_POLL_SECONDS = 0.2
-
-# 游戏本体进程名：MAS 侧关闭游戏按进程名结束（游戏由启动器拉起，可能不在
-# 启动器进程树内，进程管理器跟踪不到）
-_ZZZ_GAME_PROCESS = "ZenlessZoneZero.exe"
-
 
 # 启动器成功启动的证据：出现 zzz-od 应用层运行上下文即视为已启动（两种启动器的
 # 一条龙运行日志都汇聚 .log/log.txt；启动器自身未起来时该文件无任何应用层条目）
@@ -433,7 +424,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         *,
         device=None,
         participants=None,
-        defer_shutdown=None,
     ):
         super().__init__(expander, user, config, device=device)
         self.script_config = expander.script_config
@@ -457,19 +447,15 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         self._run_started = False
         self._skip_reason = ""
         self._last_log_progress = (None, time.monotonic())
-        self._user_scripts_started = False
+        self._after_scripts = AsyncExitStack()
         # base 来源三态（shared/independent=本配置字段注入运行 / native=zzz-od 原生配置）
         self.base = read_config_base(self.cur_user_config)
         # 账号切换方式（托管级下拉，仅注入模式生效）：
         # 多实例切换=多账号注入多实例槽一轮跑；单实例切换=逐账号独立会话
-        self.account_switch = str(
-            self.script_config.game_options.account_switch or "单实例切换"
-        )
+        self.account_switch = str(self.script_config.run.account_switch or "单实例切换")
         self.cur_user_log: LogRecord | None = None
         self.launcher_process_manager: ProcessManager | None = None
-        # 「启用游戏配置 + 任务前启动游戏」时由 MAS 拉起游戏本体的进程管理器
-        self.game_process_manager: ProcessManager | None = None
-        self.game_exe_path: Path | None = None
+        self._game_close_pending = False
         self.wait_event: asyncio.Event | None = None
         self.script_root_path: Path | None = None
         self.launcher_exe_path: Path | None = None
@@ -494,9 +480,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         self._multi_succeeded: set[int] = set()
         self._multi_ran = False
         self._multi_run_status = ""
-        self._history_users: dict[str, TaskUserItem] = {}
-        self._shutdown_after_success: bool = False
-        self._defer_shutdown = defer_shutdown
         self.run_complete = False
         # app_id → 中文名（用于结果与推送日志展示）
         self._app_name_book: dict[str, str] = {}
@@ -584,7 +567,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         「异常」剔除，告警写入调度台。
         """
 
-        limit = int(self.script_config.run.proxy_times_limit)
         candidates: list[tuple[TaskUserItem, ZzzOdUserConfig, list[dict]]] = []
         for user_item in self._task_users:
             uid = uuid.UUID(user_item.user_id)
@@ -599,8 +581,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             if cfg.info.remained_day == 0:
                 await user_item.set_state(status="跳过")
                 continue
-            if limit != 0 and cfg.data.proxy_times >= limit:
-                await user_item.set_state(status="跳过")
+            if self._daily_limit_reached(cfg):
+                await self.expander.record_user_state(
+                    user_item, status="跳过", reason="今日代理次数已达上限, 跳过该账号"
+                )
                 continue
             try:
                 all_apps = parse_user_app_group(cfg)
@@ -766,17 +750,23 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         now = datetime.now(tz=UTC4)
         for user_run in self._task_users:
             cfg = self._account_configs[uuid.UUID(user_run.info.user_id)]
-            if cfg.data.last_proxy_date.date() != now.date():
+            if cfg.data.last_proxy_date.astimezone(UTC4).date() != now.date():
                 cfg.data.last_proxy_date = now
                 cfg.data.proxy_times = 0
                 await cfg.commit()
 
-    async def _check_run(self) -> str:
-        # 跨日重置：必须在 ProxyTimesLimit 上限比较之前完成（对齐 ok-nte，
-        # 避免 check 入口拿过期 ProxyTimes 误判为超限、永久跳过）
+    def _daily_limit_reached(self, config: ZzzOdUserConfig) -> bool:
+        """与 MAA 和 MaaEnd 一致，仅队列执行受每日上限约束。"""
+        limit = self.script_config.run.proxy_times_limit
+        return bool(
+            limit and self.task_info.is_queue_task and config.data.proxy_times >= limit
+        )
+
+    async def check(self) -> str | None:
         root = self.script_config.info.root_path
         if root is None or not root.is_dir():
             return "请设置绝区零一条龙安装目录"
+        self._installation.enter_context(script_install.installation_access(root))
         try:
             find_launcher_exe(root)
         except ValueError as e:
@@ -795,14 +785,26 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if self.account_switch == "MAS切换":
             return "MAS切换暂未开放, 请改用单实例切换或多实例切换"
 
+        # 原生来源也受托管每日上限约束。多实例注入则在组内逐号筛选。
+        if not self._is_multi_account():
+            if self._daily_limit_reached(self.cur_user_config):
+                self._skip_reason = "今日代理次数已达上限, 跳过该账号"
+            elif self.cur_user_config.info.remained_day == 0:
+                self._skip_reason = "账号剩余天数为 0, 跳过该账号"
+            if self._skip_reason:
+                await self.expander.record_user_state(
+                    self.cur_user_item, status="跳过", reason=self._skip_reason
+                )
+                return None
+
         if self.base in (CONFIG_BASE_SHARED, CONFIG_BASE_INDEPENDENT):
             # 同托管账号名唯一（绑定槽名与统计都依赖名字区分）
-            names = [
-                str(cfg.info.name or "").strip()
+            names = Counter(
+                cfg.info.name.strip()
                 for cfg in self._account_configs.values()
                 if cfg.info.enabled
-            ]
-            duplicates = sorted({n for n in names if names.count(n) > 1})
+            )
+            duplicates = sorted(name for name, count in names.items() if count > 1)
             if duplicates:
                 return (
                     f"存在同名账号: {'、'.join(duplicates)}, 请为每个账号设置不同的名称"
@@ -813,16 +815,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                         return "未启用任何一条龙任务, 请在账号配置中开启至少一个任务"
                 except ValueError as e:
                     return str(e)
-                if (
-                    self.script_config.run.proxy_times_limit != 0
-                    and self.cur_user_config.data.proxy_times
-                    >= self.script_config.run.proxy_times_limit
-                ):
-                    await self.cur_user_item.set_state(status="跳过")
-                    return "今日代理次数已达上限, 跳过该账号"
-                if self.cur_user_config.info.remained_day == 0:
-                    await self.cur_user_item.set_state(status="跳过")
-                    return "账号剩余天数为 0, 跳过该账号"
         else:
             # 原生来源=原生裸跑零注入，运行前先自愈上次注入模式残留的合成视图
             # （只含 MAS 槽）：否则下面读到的是视图，会把 MAS 槽当运行目标、
@@ -839,52 +831,18 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                     "请在一条龙「账户管理」中设置"
                 )
 
-        return "Pass"
-
-    async def check(self) -> str | None:
-        root = self.script_config.info.root_path
-        if root is None or not root.is_dir():
-            return "请设置绝区零一条龙安装目录"
-        self._installation.enter_context(script_install.installation_access(root))
-        result = await self._check_run()
-        if self.cur_user_item.status == "跳过":
-            self._skip_reason = result
-            await self.expander.record_user_state(
-                self.cur_user_item, status="跳过", reason=result
-            )
-            return None
-        return None if result == "Pass" else result
+        return None
 
     async def prepare(self) -> None:
         if self._skip_reason:
             return
-        if (
-            self.script_config.game_options.enabled
-            and (
-                self.script_config.game_options.launch_before_task
-                or self.script_config.game_options.close_on_finish
-            )
-            and self.device is None
-        ):
-            raise ValueError("账号未选择游戏设备，请配置独立设备或继承托管设备")
+        if self.device is None:
+            raise ValueError("账号未绑定游戏客户端，请选择游戏设备或继承托管设备")
+        if self.device.control.config.info.type != "client":
+            raise ValueError("绝区零一条龙仅支持游戏客户端")
         # 启动器是引导式进程（自更新/接力时会更换进程实例）：跟踪的旧进程退出
         # 时按目标信息改绑后继实例，避免把接力误判成一条龙运行结束、提前收尾
         self.launcher_process_manager = ProcessManager(reseek_target=True)
-        # 「启用游戏配置 + 任务前启动游戏」时由 MAS 拉起游戏本体（对齐 ok-nte）
-        self.game_process_manager = (
-            ClientProcess(device=self.device)
-            if self.script_config.game_options.enabled
-            and self.script_config.game_options.launch_before_task
-            else None
-        )
-        game_path = (
-            str(
-                client_executable_path(self.cur_user_config, device=self.device) or ""
-            ).strip()
-            if self.script_config.game_options.enabled
-            else ""
-        )
-        self.game_exe_path = Path(game_path) if game_path else None
         self.wait_event = asyncio.Event()
 
         self.user_start_time = datetime.now()
@@ -936,7 +894,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
     async def main_logic(self) -> None:
         if self._skip_reason:
             return
-        self._run_started = True
         timeout = asyncio.timeout(self.script_config.run.hard_time_limit * 60)
         try:
             async with timeout:
@@ -949,37 +906,30 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             ) from None
 
     async def _run_attempts(self) -> None:
-        # 跨日重置：check 入口已对全部用户完成日期+ProxyTimes 同步，main_task
-        # 无需再就地重置触发用户
-        await self.cur_user_item.set_state(status="运行")
-        # 任务前脚本每账号一次，先于全部重试；后置脚本由收尾阶段成对执行
-        await self.run_user_scripts_before()
+        # 先筛选实际参与者，避免被跳过的触发账号执行脚本，或空批次清理启动器。
+        if self._is_multi_account():
+            inject_users = await self._collect_inject_users()
+            for warning in self._guard_warnings:
+                await self._push_dispatch_log(warning)
+                await Publisher.send(
+                    id=self.task_info.task_id,
+                    type="task.notice",
+                    data=WSTaskNoticeData(level="error", message=warning),
+                )
+            if not inject_users:
+                return
+            for _, config, _ in inject_users:
+                await self.run_user_scripts_before(config)
+        else:
+            await self.run_user_scripts_before(self.cur_user_config)
 
-        run_limit = int(self.script_config.run.run_times_limit)
-        # 注入现场（注入模式）：绑定槽备份 → 由账号配置字段生成 YAML 写入槽 →
-        # 临时切 instance_run。注入只做一次——重试不清运行记录，
-        # 让 zzz-od 按记录跳过已完成任务。
+        self._run_started = True
+        run_limit = self.script_config.run.run_times_limit
         if self.base == CONFIG_BASE_NATIVE:
             records_before = _snapshot_all_run_records(self.script_root_path)
-            # 原生来源=MAS 零注入零干涉（覆写常规配置已封锁，见 ZzzOdUserConfig.load），
-            # 完全尊重 zzz-od 自己的 instance_run / 活跃实例 / 多账号运行设置
             launcher_args = ["--onedragon"]
         else:
-            if self._is_multi_account():
-                # 多实例切换：全部启用账号 → 各自绑定槽，一条龙多账号一次跑
-                inject_users = await self._collect_inject_users()
-                if not inject_users:
-                    self._run_started = False
-                    return
-                for warning in self._guard_warnings:
-                    await self._push_dispatch_log(warning)
-                    await Publisher.send(
-                        id=self.task_info.task_id,
-                        type="task.notice",
-                        data=WSTaskNoticeData(level="error", message=warning),
-                    )
-            else:
-                # 单实例切换：仅当前账号（逐账号循环）
+            if not self._is_multi_account():
                 inject_users = [
                     (
                         self.cur_user_item,
@@ -987,6 +937,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                         parse_user_app_group(self.cur_user_config),
                     )
                 ]
+            # 仅在首次启动前注入，重试保留一条龙已完成的任务。
             await self._prepare_injection(inject_users)
             # 多槽一轮靠一条龙内部切换（--instance 列表）；单槽用
             # 「仅运行当前」，规避上游 wrap-around 的无意义登出/登录
@@ -996,24 +947,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                     "--instance",
                     ",".join(str(slot) for slot, _ in self._injected_slots),
                 ]
-        # 上游 CLI 不读原生 after_done 配置，关闭游戏通过参数下发；关机
-        # 延后到 MAS 确认最终成功并完成收尾，避免首轮部分失败就启动倒计时，
-        # 导致补跑中途关机。延时固定 60 秒，与一条龙 GUI 一致。取值随来源：
-        # native=原生 after_done（与原生配置/GUI 显示一致），shared/independent
-        # =该账号的 MAS 字段（经配置会话双向联动与 GUI 保持一致）。多实例
-        # 切换整轮共用触发者的值。与 MAS 收尾的 CloseOnFinish
-        # （kill_managed_process）相互独立，同时配置会各执行一次，无害。
-        if self.base == CONFIG_BASE_NATIVE:
-            after_done = read_native_after_done(self.script_root_path)
-        else:
-            after_done = str(self.cur_user_config.one_dragon.after_done or "关闭游戏")
-        if after_done == "关闭游戏":
-            launcher_args.append("--close-game")
-        self._shutdown_after_success = after_done == "关机"
-
-        # 任务结束后关闭游戏由 MAS 侧兜底执行（见 kill_managed_process），
-        # 不依赖一条龙 --close-game：手动停止调度时 MAS 也能一并关游戏
-
         # 启动器选择：原生来源/用户统一按配置——自动=优先上次成功项，原始/集成=固定
         # 对应项（未安装回退可用项）；原生来源默认「自动」时行为等同原强绑定默认顺序
         self._launcher_mode = str(self.cur_user_config.info.launcher_mode or "自动")
@@ -1046,42 +979,36 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             self._failed_app_ids = []
             await self.script_info.set_log("")
 
-            # 启用游戏配置 + 任务前启动游戏：由 MAS 拉起游戏本体后再跑一条龙
-            # （对齐 ok-ww/ok-nte；游戏已在运行时跳过，避免重复启动）
-            if self.game_process_manager is not None:
+            try:
+                await self._open_game()
+            except Exception as e:
+                await self._push_dispatch_log(f"游戏启动失败: {e}")
+                await self.cur_user_log.set_state(status=f"游戏启动失败: {e}")
+                await self.cur_user_log.set_state(content=[f"游戏启动失败: {e}"])
+                await self.script_info.set_log(self.cur_user_log.status)
+                logger.opt(exception=True).warning(
+                    f"账号 {self.cur_user_item.name} - MAS 启动游戏失败: {e}"
+                )
+                await self.kill_managed_process()
                 try:
-                    await self._mas_launch_game_before_task()
-                except Exception as e:
-                    await self._push_dispatch_log(f"游戏启动失败: {e}")
-                    await self.cur_user_log.set_state(status=f"游戏启动失败: {e}")
-                    await self.cur_user_log.set_state(content=[f"游戏启动失败: {e}"])
-                    await self.script_info.set_log(self.cur_user_log.status)
-                    logger.opt(exception=True).warning(
-                        f"账号 {self.cur_user_item.name} - MAS 启动游戏失败: {e}"
-                    )
-                    await self.kill_managed_process(
-                        kill_game=self._mas_should_close_game()
-                    )
-                    try:
-                        await Notify.send_notice(
-                            LocalNotice(
-                                title="ZZZ-OD 自动代理出现异常！",
-                                message=f"账号 {self.cur_user_item.name} 游戏启动失败",
-                                ticker=f"{self.cur_user_item.name}的自动代理出现异常",
-                                duration_seconds=3,
-                            )
+                    await Notify.send_notice(
+                        LocalNotice(
+                            title="ZZZ-OD 自动代理出现异常！",
+                            message=f"账号 {self.cur_user_item.name} 游戏启动失败",
+                            ticker=f"{self.cur_user_item.name}的自动代理出现异常",
+                            duration_seconds=3,
                         )
-                    except Exception:
-                        pass
-                    if i + 1 < run_limit:
-                        await self.script_info.append_log(
-                            f"\n将在稍后重试 ({i + 1}/{run_limit})"
-                        )
-                        await asyncio.sleep(10)
-                    else:
-                        await self.cur_user_item.set_state(status="异常")
-                    continue
-
+                    )
+                except Exception:
+                    pass
+                if i + 1 < run_limit:
+                    await self.script_info.append_log(
+                        f"\n将在稍后重试 ({i + 1}/{run_limit})"
+                    )
+                    await asyncio.sleep(10)
+                else:
+                    await self.cur_user_item.set_state(status="异常")
+                continue
             base_label = BASE_SOURCE_LABELS.get(self.base, self.base)
             run_desc = (
                 f"{base_label}配置·多实例切换·{len(self._injected_slots)}个账号"
@@ -1146,7 +1073,9 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             # 不会真正发生
             stale_launcher_path = self.launcher_exe_path
             if await self._maybe_switch_launcher(log):
-                await self.kill_managed_process(exe_path=stale_launcher_path)
+                await self.kill_managed_process(
+                    kill_game=False, exe_path=stale_launcher_path
+                )
                 continue
 
             failure_reason = (
@@ -1159,7 +1088,7 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             async with self._replay_before_stop(
                 final=i + 1 == run_limit or self._all_failures_futile(log)
             ):
-                await self.kill_managed_process(kill_game=self._mas_should_close_game())
+                await self.kill_managed_process()
             try:
                 await Notify.send_notice(
                     LocalNotice(
@@ -1262,9 +1191,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
                 )
             await wait_event.wait()
             if self._stop_launcher_for_logs:
-                await self.kill_managed_process()
+                await self.kill_managed_process(kill_game=False)
         except asyncio.CancelledError:
-            await self.kill_managed_process()
+            # 此时尚不能区分总时限到期和手动中止，交给宿主 final_task 收尾游戏。
+            await self.kill_managed_process(kill_game=False)
             raise
         finally:
             source_drained = False
@@ -1531,7 +1461,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         all_ok = True
 
         for slot, (user_item, _) in self._slot_users.items():
-            self._history_users[user_item.user_id] = user_item
             before = self._slot_records_before.get(slot, {})
             after = _judge_after(
                 self.script_root_path, slot, self._slot_record_files.get(slot, {})
@@ -1616,11 +1545,10 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         """代理成功的数据写回三步（单实例与多实例路径共用）：
         首次代理扣剩余天数 → 累计次数 → 落「成功」状态。"""
 
-        if cfg.data.proxy_times == 0 and cfg.info.remained_day != -1:
-            cfg.info.remained_day = cfg.info.remained_day - 1
-            await cfg.commit()
-        cfg.data.proxy_times = cfg.data.proxy_times + 1
-        await cfg.commit()
+        # 一次提交，避免只扣天数、未累计次数时再次扣减。
+        if cfg.data.proxy_times == 0 and cfg.info.remained_day > 0:
+            cfg.info.remained_day -= 1
+        cfg.data.proxy_times += 1
         cfg.data.last_proxy_status = "成功"
         await cfg.commit()
 
@@ -1708,8 +1636,6 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             affected.setdefault(user.uid, (user, []))[1].append(f"槽 {slot}: {reason}")
         if affected:
             self.run_complete = False
-            # 配置未完整恢复时保留现场，不能因实际运行账号已完成就自动关机。
-            self._shutdown_after_success = False
             # 单槽失败只影响其账号，实例列表失败影响本轮用到的所有账号。
             for user_item, reasons in affected.values():
                 status = "恢复一条龙配置失败: " + "；".join(reasons)
@@ -1836,21 +1762,24 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             logger.warning(f"等待 ZZZ-OD 启动器退出失败: {e}")
             return False
 
+    @property
+    def _stopped_manually(self) -> bool:
+        return self.cancelled or self.task_info.info.status == "cancelled"
+
     async def _stop_after_run(self) -> None:
         try:
             exited = (
                 self.run_complete
-                and not self.cancelled
+                and not self._stopped_manually
                 and await self._wait_for_launcher_exit()
             )
         except asyncio.CancelledError:
-            await self.kill_managed_process(kill_game=self._mas_should_close_game())
+            await self.kill_managed_process()
             raise
         if not exited:
-            await self.kill_managed_process(kill_game=self._mas_should_close_game())
-        elif self._mas_should_close_game():
-            point(self, "stop_game")
-            await self._kill_game_process()
+            await self.kill_managed_process()
+        else:
+            await self._close_game()
 
     async def _finish_run(self) -> None:
 
@@ -1859,13 +1788,18 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         if self.log_monitor is not None:
             with suppress(Exception):
                 await self.log_monitor.stop()
-        async with self._replay_before_stop():
-            await self._stop_after_run()
-        await self._publish_log_nodes()
         group_slots = tuple(self._slot_users.items()) if self._multi_ran else ()
-        restore_failed = await self._restore_injection()
+        stop_error = None
+        try:
+            async with self._replay_before_stop():
+                await self._stop_after_run()
+        except Exception as error:
+            # 关闭客户端失败不改变已确认的账号执行结果。归档后仍由宿主标记收尾异常。
+            stop_error = error
+        finally:
+            restore_failed = await self._restore_injection()
 
-        # 写入历史记录（对齐 General/SRC/MaaEnd/Okww/BetterGI 行为）
+        await self._publish_log_nodes()
         for slot, (user, cfg) in group_slots:
             await self._persist_multi_user_result(
                 cfg,
@@ -1875,135 +1809,89 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             )
         await self._persist_user_run_result()
 
-        history_records = []
-        for t, log_item in self.cur_user_item.iter_history_logs():
-            if log_item.status == "ZZZ-OD 正常运行中" or (
+        # 先归档整批历史，再按各自通知配置推送。触发账号可能已被筛掉。
+        participants = (
+            [pair for _, pair in group_slots]
+            if self._multi_ran
+            else [(self.cur_user_item, self.cur_user_config)]
+        )
+        reports = []
+        for user, config in participants:
+            records = await self._save_account_history(user)
+            if records:
+                reports.append((user, config, records))
+        for user, config, records in reports:
+            await self._send_statistics(user, config, records)
+        if stop_error is not None:
+            raise stop_error
+
+    async def _save_account_history(self, user: TaskUserItem) -> list[HistoryWrite]:
+        records = []
+        for started_at, item in user.iter_history_logs():
+            cancelled = (
                 self.cancelled
-                and log_item is self.cur_user_log
-                and log_item.status == "未开始监看日志"
-            ):
-                await log_item.set_state(status="任务被用户手动中止")
-
-            was_cancelled = (
-                self.cancelled
-                and log_item is self.cur_user_log
-                and log_item.status == "任务被用户手动中止"
+                and item is self.cur_user_log
+                and item.info.status
+                in ("未开始监看日志", "ZZZ-OD 正常运行中", "任务被用户手动中止")
             )
-            if len(log_item.content) == 0:
-                await log_item.set_state(content=["未捕获到任何日志内容"])
-                # 未判定（进程异常退出/被中止）才标未捕获；已有终态判定时
-                # 保留判定状态（判定依据是运行记录 diff，不依赖日志内容）
-                if log_item.status in ("未开始监看日志", "ZZZ-OD 正常运行中"):
-                    await log_item.set_state(status="未捕获到日志")
-
-            history_records.append(
-                HistoryWrite(
-                    time=t.astimezone(UTC4),
-                    username=self.cur_user_item.name,
-                    script_name=self.script_info.name,
-                    status=(
-                        "success"
-                        if log_item.status == "Success!"
-                        else "cancelled"
-                        if was_cancelled
-                        else "error"
-                    ),
-                    message=log_item.status,
-                    logs="".join(log_item.content),
-                )
-            )
-
-        if not self._multi_ran or self.cur_user_item.user_id in self._history_users:
-            if history_records:
-                if not self.cancelled and self._replay.owner is self.cur_user_item:
-                    self._replay.attach(history_records)
-                if self._grouped:
-                    await save_batch_history(
-                        self.expander, self.cur_user_item, history_records
-                    )
-                else:
-                    await save_history(history_records)
-        # 一次上游运行可同时执行多个实例，各账号沿用自己已确认的每轮结论。
-        for user in self._history_users.values():
-            if user is self.cur_user_item:
-                continue
-            records = [
+            if cancelled:
+                await item.set_state(status="任务被用户手动中止")
+            if not item.info.content:
+                await item.set_state(content=["未捕获到任何日志内容"])
+                if item.info.status in ("未开始监看日志", "ZZZ-OD 正常运行中"):
+                    await item.set_state(status="未捕获到日志")
+            records.append(
                 HistoryWrite(
                     time=started_at.astimezone(UTC4),
-                    username=user.name,
-                    script_name=self.script_info.name,
-                    status="success" if item.status == "Success!" else "error",
-                    message=item.status,
-                    logs="".join(item.content),
+                    username=user.info.name,
+                    script_name=self.script_info.info.name,
+                    status="success"
+                    if item.info.status == "Success!"
+                    else "cancelled"
+                    if cancelled
+                    else "error",
+                    message=item.info.status,
+                    logs="".join(item.info.content),
                 )
-                for started_at, item in user.iter_history_logs()
-            ]
-            if records:
-                if not self.cancelled and self._replay.owner is user:
-                    self._replay.attach(records)
-                if self._grouped:
-                    await save_batch_history(self.expander, user, records)
-                else:
-                    await save_history(records)
-
-        if history_records:
-            try:
-                statistics = {
-                    key: value.value
-                    for key, value in aggregate_data(
-                        [
-                            HistoryAggregationItem(time=record.time, data=record.data)
-                            for record in history_records
-                        ]
-                    ).data.items()
-                }
-                statistics["user_info"] = self.cur_user_item.name
-                start_time = getattr(self, "user_start_time", datetime.now())
-                statistics["start_time"] = start_time.strftime("%Y-%m-%d %H:%M:%S")
-                statistics["end_time"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                if not self.run_complete:
-                    user_result = self.cur_user_item.result
-                else:
-                    user_result = "代理任务全部完成"
-                statistics["user_result"] = user_result
-                success_symbol = "√" if self.run_complete else "X"
-                await Notify.push_statistics_report(
-                    payload=build_user_statistics_payload(
-                        title=f"{datetime.now().strftime('%m-%d')} |{success_symbol}|  {self.cur_user_item.name} 的 ZZZ-OD 自动代理统计报告",
-                        message=statistics,
-                    ),
-                    user_config=self.cur_user_config,
-                    task_info=self.task_info,
-                )
-            except Exception as e:
-                # 失败不再静默：既记 ERROR 日志，也推到调度台实时日志
-                await self._push_dispatch_log(f"推送账号统计通知失败: {e}")
-                logger.opt(exception=True).error(
-                    f"推送 ZZZ-OD 账号统计通知时出现异常: {e}"
-                )
-
-        # 多实例触发者可能被正常跳过，整轮是否成功以实际参与用户的结果为准。
-        if self._shutdown_after_success and self.run_complete and not self.cancelled:
-            if self._defer_shutdown is None:
-                await self._schedule_shutdown()
-            else:
-                self._defer_shutdown(self._schedule_shutdown)
-
-    async def _schedule_shutdown(self) -> None:
-        if self._used_slots is not None:
-            return
-        shutdown_error = ""
-        try:
-            process = await create_subprocess("shutdown", "/s", "/t", "60")
-            if await process.wait() != 0:
-                shutdown_error = "任务已完成，但未能安排自动关机，请检查系统权限"
-        except OSError as e:
-            shutdown_error = f"任务已完成，但未能安排自动关机: {e}"
-        if shutdown_error:
-            logger.error(shutdown_error)
-            await self._push_dispatch_log(shutdown_error)
+            )
+        if not self.cancelled and self._replay.owner is user:
+            self._replay.attach(records)
+        if self._grouped:
+            await save_batch_history(self.expander, user, records)
         else:
-            await self._push_dispatch_log("一条龙任务已完成，60 秒后关机")
+            await save_history(records)
+        return records
+
+    async def _send_statistics(
+        self, user: TaskUserItem, config: ZzzOdUserConfig, records: list[HistoryWrite]
+    ) -> None:
+        try:
+            statistics = {
+                key: value.value
+                for key, value in aggregate_data(
+                    [HistoryAggregationItem(time=r.time, data=r.data) for r in records]
+                ).data.items()
+            }
+            completed = user.info.status == "完成" and not self._stopped_manually
+            now = datetime.now()
+            statistics.update(
+                user_info=user.info.name,
+                start_time=f"{self.user_start_time:%Y-%m-%d %H:%M:%S}",
+                end_time=f"{now:%Y-%m-%d %H:%M:%S}",
+                user_result="代理任务全部完成" if completed else user.info.result,
+            )
+            symbol = "√" if completed else "X"
+            await Notify.push_statistics_report(
+                payload=build_user_statistics_payload(
+                    title=f"{now:%m-%d} |{symbol}|  {user.info.name} 的 ZZZ-OD 自动代理统计报告",
+                    message=statistics,
+                ),
+                user_config=config,
+                task_info=self.task_info,
+            )
+        except Exception as e:
+            await self._push_dispatch_log(f"推送账号统计通知失败: {e}")
+            logger.opt(exception=True).error(f"推送 ZZZ-OD 账号统计通知时出现异常: {e}")
 
     async def _persist_user_run_result(self) -> None:
         # 多实例切换：各账号的数据已在 _judge_multi 逐账号写回，避免重复计数
@@ -2025,21 +1913,18 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             await self.cur_user_log.set_state(status=f"ZZZ-OD 运行异常: {exc}")
         await super().on_crash(exc)
 
-    async def run_user_scripts_before(self) -> None:
-        self._user_scripts_started = True
-        if self.cur_user_config.info.if_script_before_task:
-            await execute_script_task(
-                self.cur_user_config.info.script_before_task, "脚本前任务"
+    async def run_user_scripts_before(self, config: ZzzOdUserConfig) -> None:
+        """每个参与账号只进一次，重试不重复。后置脚本在恢复配置后逆序执行。"""
+        info = config.info
+        if info.if_script_after_task:
+            self._after_scripts.push_async_callback(
+                execute_script_task, info.script_after_task, "脚本后任务"
             )
+        if info.if_script_before_task:
+            await execute_script_task(info.script_before_task, "脚本前任务")
 
     async def run_user_scripts_after(self) -> None:
-        if (
-            self._user_scripts_started
-            and self.cur_user_config.info.if_script_after_task
-        ):
-            await execute_script_task(
-                self.cur_user_config.info.script_after_task, "脚本后任务"
-            )
+        await self._after_scripts.aclose()
 
     def is_log_stalled(self, latest_time: datetime, *, minutes: int) -> bool:
         previous, last_progress = self._last_log_progress
@@ -2050,15 +1935,9 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         return now - last_progress > minutes * 60
 
     async def kill_managed_process(
-        self, kill_game: bool = False, exe_path: Path | None = None
+        self, *, kill_game: bool = True, exe_path: Path | None = None
     ) -> None:
-        """中止 ZZZ-OD 启动器进程；kill_game 为真时由 MAS 结束游戏进程。
-
-        游戏由启动器拉起、可能不在启动器进程树内（进程管理器跟踪不到），
-        按进程名结束——手动停止调度时同样收尾游戏，不依赖一条龙 --close-game。
-        exe_path 显式指定按路径兜底结束的目标，默认当前 launcher_exe_path；
-        切换启动器后旧进程仍在时，必须传切换前的旧路径。
-        """
+        """停止一条龙。切换启动器或等待最终收尾时只清理启动器。"""
 
         if self.launcher_process_manager is not None:
             try:
@@ -2075,67 +1954,32 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             except Exception as e:
                 logger.opt(exception=True).warning(f"中止 ZZZ-OD 主进程失败: {e}")
         if kill_game:
-            point(self, "stop_game")
-            await self._kill_game_process()
+            await self._close_game()
 
-    def _mas_should_close_game(self) -> bool:
-        """收尾/中止时由 MAS 结束游戏（任务结束后关闭游戏=是）。"""
-
-        options = self.script_config.game_options
-        return bool(
-            options.enabled and options.close_on_finish and self.device is not None
-        )
-
-    async def _mas_launch_game_before_task(self) -> None:
-        """MAS 接管启动游戏本体（启用游戏配置 + 任务前启动游戏时调用）。
-
-        一条龙自身也会拉起游戏，但 MAS 先把游戏开好可跳过一条龙内的启动
-        等待；检测到游戏进程已在运行时直接复用，不重复启动。
-        """
-
-        if not isinstance(self.game_process_manager, ProcessManager):
-            return
-        await self._push_dispatch_log(f"正在检查游戏进程 ({_ZZZ_GAME_PROCESS})...")
-        if self.game_exe_path is None:
-            raise RuntimeError(
-                "未配置游戏路径，请在脚本配置的游戏配置中选择游戏本体（ZenlessZoneZero.exe）"
-            )
-        exe = str(self.game_exe_path)
-        if await has_process_window(_ZZZ_GAME_PROCESS, exe=exe):
-            logger.info("检测到游戏本体进程已在运行，跳过由 MAS 重复启动游戏")
-            await self._push_dispatch_log("检测到游戏已在运行，跳过启动")
-            await self._note_launch_arguments_skipped()
-            return
-        await self._push_dispatch_log("正在由 MAS 启动游戏...")
+    async def _open_game(self) -> None:
+        """由已订阅的客户端启动或复用游戏，等待所选窗口就绪。"""
+        device = self.device
+        if device is None:
+            raise RuntimeError("游戏客户端未绑定")
+        info = device.control.config.info
+        if not info.path:
+            raise ValueError("请在游戏管理中配置游戏客户端路径")
+        await self._push_dispatch_log("正在通过宿主启动游戏...")
         point(self, "start_game")
-        await self.game_process_manager.open_process(
-            self.game_exe_path,
-            *split_args(self.script_config.game_options.arguments),
-            breakaway=True,
-            owned=False,
-        )
-        wait_time = max(int(self.script_config.game_options.wait_time or 0), 0)
-        await self._push_dispatch_log(
-            f"等待游戏窗口就绪（最多 {wait_time or 60} 秒）..."
-        )
+        # 启动中途取消或超时也可能已创建游戏进程。
+        self._game_close_pending = True
+        await device.open()
         await wait_process_window_ready(
-            ProcessInfo(name=_ZZZ_GAME_PROCESS, exe=exe), wait_time
+            ProcessInfo(name=info.path.name, exe=str(info.path)), info.wait_time
         )
-        await self._push_dispatch_log("游戏启动完成")
+        await self._push_dispatch_log("游戏窗口已就绪")
 
-    async def _note_launch_arguments_skipped(self) -> None:
-        """游戏已在运行时不会重复启动，配了启动参数的用户要知道这轮没生效。"""
-
-        arguments = str(self.script_config.game_options.arguments or "").strip()
-        if arguments:
-            message = f"检测到游戏已在运行，本轮不会应用启动参数（{arguments}）"
-            logger.info(message)
-            await self._push_dispatch_log(message)
-
-    async def _kill_game_process(self) -> None:
-        """由当前游戏票据结束所选安装的客户端。"""
-        try:
-            await ClientProcess(device=self.device).kill()
-        except Exception as error:
-            logger.opt(exception=True).warning(f"关闭游戏进程失败: {error}")
-            await self._push_dispatch_log(f"关闭游戏失败: {error}")
+    async def _close_game(self) -> None:
+        """仅收尾本轮已接管的客户端，手动中止时遵循用户选择。"""
+        if not self._game_close_pending or self.device is None:
+            return
+        if self._stopped_manually and not self.script_config.run.close_on_manual_stop:
+            return
+        point(self, "stop_game")
+        await self.device.close()
+        self._game_close_pending = False
