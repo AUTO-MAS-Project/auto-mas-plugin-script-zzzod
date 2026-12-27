@@ -105,6 +105,7 @@ from .tools import (
     list_app_catalog,
     list_instances,
     normalize_app_group_entries,
+    read_app_group,
     read_game_account,
     read_native_after_done,
     restore_instance,
@@ -120,6 +121,8 @@ from .tools import (
     write_game_account,
     write_instance_view,
 )
+from .tools.app_options import read_app_config
+from .tools.compendium import validate_notorious_hunt_plans
 
 logger = get_logger("ZZZ-OD 自动代理")
 
@@ -281,6 +284,29 @@ def parse_user_apps(user_config: ZzzOdUserConfig) -> list[dict]:
     """
 
     return [item for item in parse_user_app_group(user_config) if item["enabled"]]
+
+
+def _check_hunt_plans(
+    root: Path, targets: list[tuple[int, list[dict] | None]], cancelled
+) -> None:
+    """只校验本轮参与的槽。原生读磁盘编排，注入使用即将下发的编排。"""
+    for slot, apps in targets:
+        if cancelled.is_set():
+            return
+        if apps is None:
+            apps = read_app_group(instance_dir(root, slot))
+        if not any(
+            item.get("app_id") == "notorious_hunt" and item.get("enabled")
+            for item in apps
+        ):
+            continue
+        plans = read_app_config(root, slot, "notorious_hunt").get("plan_list", [])
+        try:
+            validate_notorious_hunt_plans(root, plans)
+        except ValueError as error:
+            raise ValueError(
+                f"请修正实例 {slot:02d} 的恶名狩猎计划后再运行。{error}"
+            ) from error
 
 
 def inject_user_fields(
@@ -697,6 +723,12 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
             used_idxs,
             script_id=self.script_info.script_id,
         )
+        # 先检查整批计划，避免后面的槽配置有误时前面的槽已注入或清空运行记录。
+        await script_install.run_worker(
+            _check_hunt_plans,
+            self.script_root_path,
+            [(slots[user.user_id], apps) for user, _, apps in users],
+        )
         for user_item, cfg, apps in users:
             slot = slots[user_item.user_id]
             backup_dir = backup_base / f"{slot:02d}"
@@ -960,6 +992,12 @@ class ZzzOdAutoProxyWorker(AutoProxyWorker):
         # 临时切 instance_run。注入只做一次——重试不清运行记录，
         # 让 zzz-od 按记录跳过已完成任务。
         if self.base == CONFIG_BASE_NATIVE:
+            targets = self._direct_run_targets(self.script_root_path)
+            await script_install.run_worker(
+                _check_hunt_plans,
+                self.script_root_path,
+                [(int(item["idx"]), None) for item in targets],
+            )
             records_before = _snapshot_all_run_records(self.script_root_path)
             # 原生来源=MAS 零注入零干涉（覆写常规配置已封锁，见 ZzzOdUserConfig.load），
             # 完全尊重 zzz-od 自己的 instance_run / 活跃实例 / 多账号运行设置
