@@ -402,6 +402,11 @@ class ZzzOdService:
 
         script_config = self.context.script_config(script_id)
         root = self.context.root(script_config)
+        if app_id == "notorious_hunt" and "plan_list" in values:
+            from .tools.compendium import validate_notorious_hunt_plans
+
+            # 独立账号首次保存会分配绑定槽，先拦截旧面板或直接请求中的错误计划。
+            validate_notorious_hunt_plans(root, values["plan_list"])
 
         if instance_idx is not None:
             self.context.native_instance(script_id, instance_idx)
@@ -495,7 +500,9 @@ class ZzzOdService:
         root = self.context.root(script_config)
         return {
             "appId": app_id,
-            "trainCategories": train_categories(root),
+            "trainCategories": train_categories(
+                root, hunt_only=app_id == "notorious_hunt"
+            ),
             "lostVoidMissions": lost_void_missions(root),
             "autoBattle": auto_battle_options(root),
             "challenge": lost_void_challenge_options(root),
