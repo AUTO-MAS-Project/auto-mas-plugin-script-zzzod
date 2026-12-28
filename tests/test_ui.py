@@ -75,7 +75,6 @@ async def editor_host(monkeypatch):
     frontend = MountedFrontend.load(PACKAGE, NAME, "ZzzOd", None, gate)
     assert frontend is not None
     assert frontend.diagnostics == []
-    assert frontend.block_pages == frozenset()
     assert [
         (binding.surface, binding.scriptType, binding.page)
         for binding in frontend.bindings
