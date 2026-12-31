@@ -50,6 +50,8 @@
 
 ## 上线验收
 
+用户可见的改动请在 [changelog.d](changelog.d/README.md) 新增一条碎片，不直接改根更新日志。发版 PR 提升版本后运行 `python scripts/changelog.py collect`；合并后仍由维护者按原办法推送版本标签发布。
+
 - **节点查看** · 运行中和运行结束后均可用宿主的调度查询接口选择账号读取 LogFlow 节点。公版节点页面由宿主后续接入。
 - **公开发行** · 使用同批候选宿主和 wheel 检查市场安装、重启、存量接管及 Runtime 远端升级。
 
