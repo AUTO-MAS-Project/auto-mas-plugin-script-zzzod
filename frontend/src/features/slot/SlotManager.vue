@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, inject, ref, watch } from 'vue'
-import { ClearOutlined, QuestionCircleOutlined, ReloadOutlined } from '@ant-design/icons-vue'
-import { AppModal, NoData } from '@auto-mas/ui'
+import { computed, ref, watch } from 'vue'
+import { ClearOutlined, ReloadOutlined } from '@ant-design/icons-vue'
+import { AppModal, NoData, SectionCard } from '@auto-mas/ui'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
 import { translatePanelLabel } from '../../shared/panelLabels'
-import { operationFeedbackKey } from '../../shared/operationFeedback'
+import { createOperationFeedback } from '../../shared/operationFeedback'
 import { zzzodRequests } from '../../shared/zzzodRequests'
 import { selectPopupProps } from '../../shared/selectProps'
 import type { Option, RecycleEntry, ScriptContext, Slot } from '../../shared/types'
@@ -12,15 +12,13 @@ import type { Option, RecycleEntry, ScriptContext, Slot } from '../../shared/typ
 const props = defineProps<{ panel: PluginPanelContext }>()
 const panel = usePanel(props.panel)
 const t = (key: string, params?: Record<string, string | number>) => translatePanelLabel(panel, key, params)
-const feedback = inject(operationFeedbackKey)
-if (!feedback) throw new Error('Missing ZZZ-OD operation feedback')
-const { working, run } = feedback
+const { working, error, run } = createOperationFeedback(panel.notify)
 const disabled = computed(() => panel.locked.value || panel.busy.value || working.value)
 const revision = panel.configRevision
 const { scriptContext, get, post } = zzzodRequests(panel)
 const locked = computed(() => panel.locked.value)
 
-const panelKeys = ref<string[]>([])
+const collapsed = ref(true)
 const tab = ref<'slots' | 'recycle'>('slots')
 const slots = ref<Slot[]>([])
 const recycle = ref<RecycleEntry[]>([])
@@ -239,8 +237,8 @@ function submitRestore() {
 }
 
 let loadedRevision: number | undefined
-watch([panelKeys, revision, working], ([keys, currentRevision, inFlight]) => {
-  if (!keys.length) {
+watch([collapsed, revision, working], ([isCollapsed, currentRevision, inFlight]) => {
+  if (isCollapsed) {
     loadedRevision = undefined
   } else if (!inFlight && loadedRevision !== currentRevision) {
     loadedRevision = currentRevision
@@ -250,116 +248,106 @@ watch([panelKeys, revision, working], ([keys, currentRevision, inFlight]) => {
 </script>
 
 <template>
-  <div class="slot-manage-section">
-    <a-collapse v-model:activeKey="panelKeys" ghost>
-      <a-collapse-panel key="slots">
-        <template #header>
-          <h3 class="slot-manage-title">
-            {{ t('slotsManage') }}
-            <a-tooltip :title="t('slotsManageHint')">
-              <QuestionCircleOutlined class="help-icon" />
-            </a-tooltip>
-          </h3>
-        </template>
-        <a-alert v-if="locked" type="info" show-icon :message="t('configLocked')" />
-        <div class="slot-manage-actions">
-          <a-space :size="8">
-            <a-button size="small" :loading="slotsLoading" :disabled="busy" @click="refresh">
-              <template #icon><ReloadOutlined /></template>
-              {{ t('slotsRefresh') }}
-            </a-button>
-            <a-button
-              size="small"
-              danger
-              :loading="slotsLoading"
-              :disabled="disabled || busy || !orphanCount"
-              @click="cleanOrphans"
-            >
-              <template #icon><ClearOutlined /></template>
-              {{ t('slotsClean') }}
-            </a-button>
-          </a-space>
+  <SectionCard v-model:collapsed="collapsed" variant="plain" collapsible :title="t('slotsManage')">
+    <a-typography-paragraph type="secondary">{{ t('slotsManageHint') }}</a-typography-paragraph>
+    <a-alert v-if="error" type="error" show-icon closable :message="error" @close="error = ''" />
+    <a-alert v-if="locked" type="info" show-icon :message="t('configLocked')" />
+    <div class="slot-manage-actions">
+      <a-space :size="8">
+        <a-button size="small" :loading="slotsLoading" :disabled="busy" @click="refresh">
+          <template #icon><ReloadOutlined /></template>
+          {{ t('slotsRefresh') }}
+        </a-button>
+        <a-button
+          size="small"
+          danger
+          :loading="slotsLoading"
+          :disabled="disabled || busy || !orphanCount"
+          @click="cleanOrphans"
+        >
+          <template #icon><ClearOutlined /></template>
+          {{ t('slotsClean') }}
+        </a-button>
+      </a-space>
+    </div>
+
+    <a-tabs v-model:activeKey="tab" size="small">
+      <a-tab-pane key="slots" :tab="t('slotTabSlots')">
+        <a-table
+          size="small"
+          row-key="idx"
+          :columns="slotColumns"
+          :data-source="slotRows"
+          :loading="slotsLoading"
+          :pagination="false"
+        >
+          <template #emptyText>
+            <NoData :description="t('slotEmpty')" />
+          </template>
+          <template #bodyCell="{ column, record }">
+            <template v-if="column.key === 'kind'">
+              <a-tag :color="record.kindColor">{{ record.kindLabel }}</a-tag>
+              <a-tooltip v-if="record.conflict" :title="t('slotNativeConflictHint')">
+                <a-tag color="warning" class="slot-conflict-tag">
+                  {{ t('slotNativeConflict') }}
+                </a-tag>
+              </a-tooltip>
+            </template>
+          </template>
+        </a-table>
+      </a-tab-pane>
+
+      <a-tab-pane key="recycle" :tab="recycleTab">
+        <div class="slot-manage-hint-row">
+          <a-typography-text type="secondary" class="slot-manage-hint">
+            {{ t('recycleHint') }}
+          </a-typography-text>
+          <a-button
+            size="small"
+            danger
+            :loading="recycleLoading"
+            :disabled="disabled || busy || !recycle.length"
+            @click="clearRecycle"
+          >
+            <template #icon><ClearOutlined /></template>
+            {{ t('recycleClear') }}
+          </a-button>
         </div>
-
-        <a-tabs v-model:activeKey="tab" size="small">
-          <a-tab-pane key="slots" :tab="t('slotTabSlots')">
-            <a-table
-              size="small"
-              row-key="idx"
-              :columns="slotColumns"
-              :data-source="slotRows"
-              :loading="slotsLoading"
-              :pagination="false"
-            >
-              <template #emptyText>
-                <NoData :description="t('slotEmpty')" />
-              </template>
-              <template #bodyCell="{ column, record }">
-                <template v-if="column.key === 'kind'">
-                  <a-tag :color="record.kindColor">{{ record.kindLabel }}</a-tag>
-                  <a-tooltip v-if="record.conflict" :title="t('slotNativeConflictHint')">
-                    <a-tag color="warning" class="slot-conflict-tag">
-                      {{ t('slotNativeConflict') }}
-                    </a-tag>
-                  </a-tooltip>
-                </template>
-              </template>
-            </a-table>
-          </a-tab-pane>
-
-          <a-tab-pane key="recycle" :tab="recycleTab">
-            <div class="slot-manage-hint-row">
-              <a-typography-text type="secondary" class="slot-manage-hint">
-                {{ t('recycleHint') }}
-              </a-typography-text>
+        <a-table
+          size="small"
+          row-key="key"
+          :columns="recycleColumns"
+          :data-source="recycleRows"
+          :loading="recycleLoading"
+          :pagination="false"
+        >
+          <template #emptyText>
+            <NoData :description="t('recycleEmpty')" />
+          </template>
+          <template #bodyCell="{ column, record }">
+            <a-space v-if="column.key === 'restorable'" :size="4">
               <a-button
+                v-if="desktop?.openFile"
+                type="link"
                 size="small"
-                danger
-                :loading="recycleLoading"
-                :disabled="disabled || busy || !recycle.length"
-                @click="clearRecycle"
+                @click="openRecycleFolder(record.entry)"
               >
-                <template #icon><ClearOutlined /></template>
-                {{ t('recycleClear') }}
+                {{ t('recycleOpen') }}
               </a-button>
-            </div>
-            <a-table
-              size="small"
-              row-key="key"
-              :columns="recycleColumns"
-              :data-source="recycleRows"
-              :loading="recycleLoading"
-              :pagination="false"
-            >
-              <template #emptyText>
-                <NoData :description="t('recycleEmpty')" />
-              </template>
-              <template #bodyCell="{ column, record }">
-                <a-space v-if="column.key === 'restorable'" :size="4">
-                  <a-button
-                    v-if="desktop?.openFile"
-                    type="link"
-                    size="small"
-                    @click="openRecycleFolder(record.entry)"
-                  >
-                    {{ t('recycleOpen') }}
-                  </a-button>
-                  <a-button
-                    v-if="record.restorable"
-                    type="link"
-                    size="small"
-                    :disabled="disabled || busy"
-                    @click="openRestore(record.entry)"
-                  >
-                    {{ t('recycleRestore') }}
-                  </a-button>
-                </a-space>
-              </template>
-            </a-table>
-          </a-tab-pane>
-        </a-tabs>
-      </a-collapse-panel>
-    </a-collapse>
+              <a-button
+                v-if="record.restorable"
+                type="link"
+                size="small"
+                :disabled="disabled || busy"
+                @click="openRestore(record.entry)"
+              >
+                {{ t('recycleRestore') }}
+              </a-button>
+            </a-space>
+          </template>
+        </a-table>
+      </a-tab-pane>
+    </a-tabs>
 
     <AppModal
       v-model:open="restoreOpen"
@@ -401,19 +389,10 @@ watch([panelKeys, revision, working], ([keys, currentRevision, inFlight]) => {
         {{ restoreOverwriteHint }}
       </a-typography-text>
     </AppModal>
-  </div>
+  </SectionCard>
 </template>
 
 <style scoped>
-/* 与页面其它 section 同节奏 */
-.slot-manage-section {
-  margin-bottom: 12px;
-  padding: 20px 24px 8px;
-  border: 1px solid var(--ant-color-border-secondary);
-  border-radius: var(--ant-border-radius-lg);
-  background: var(--app-appearance-surface-bg, var(--ant-color-bg-container));
-}
-
 .restore-target-hint {
   display: block;
   margin-top: 8px;

@@ -117,7 +117,7 @@ function toggleForceLogin(instance: Instance, value: boolean) {
 <template>
   <div class="zzzod-instance-manage">
     <div class="zzzod-actions">
-      <FieldLabelWithHint :text="t('instancesManage')" :hint="t('instancesManageHint')" variant="form" />
+      <a-typography-text type="secondary">{{ t('instancesManageHint') }}</a-typography-text>
       <a-button type="primary" size="small" :loading="working" :disabled="isDisabled" @click="openAdd">
         <template #icon><PlusOutlined /></template>
         {{ t('addInstance') }}

@@ -1,6 +1,5 @@
 """将插件配置、执行器和专项路由注册到 MAS。"""
 
-from dataclasses import fields
 from pathlib import Path
 from uuid import UUID
 
@@ -44,13 +43,6 @@ def _new_user_defaults() -> dict:
     return {"info": {"mode": "native", "if_quick_config": False}}
 
 
-_user_defaults = (
-    {"new_user_defaults": _new_user_defaults}
-    if any(field.name == "new_user_defaults" for field in fields(ScriptTypeDecl))
-    else {}
-)
-
-
 class ZzzOdAdapter(ScriptAdapterPlugin):
     _removal: ZzzOdRemoval | None = None
     wants = ("obs.save_replay",)
@@ -64,7 +56,7 @@ class ZzzOdAdapter(ScriptAdapterPlugin):
         execution_session_check=_execution_session_reason,
         execution_session_used_slots=_used_slots,
         restore_pools=tuple(RESTORE_POOLS),
-        **_user_defaults,
+        new_user_defaults=_new_user_defaults,
     )
 
     async def pre_enable(self) -> None:

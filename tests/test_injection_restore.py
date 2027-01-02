@@ -14,7 +14,7 @@ from zzzod_adapter.expander import ZzzOdExpander
 from zzzod_adapter.tools import zzz_od_config as records
 
 
-@pytest.mark.parametrize("source", ["bound", "unbound", "stub", "disabled", "enabled"])
+@pytest.mark.parametrize("source", ["bound", "unbound", "stub"])
 def test_user_field_patch_prefers_bound_game_path(monkeypatch, tmp_path, source):
     legacy_path = tmp_path / "legacy" / "ZenlessZoneZero.exe"
     bound_path = tmp_path / "bound" / "ZenlessZoneZero.exe"
@@ -33,23 +33,17 @@ def test_user_field_patch_prefers_bound_game_path(monkeypatch, tmp_path, source)
     if source != "stub":
         user.game = SimpleNamespace(game_id="-")
 
-    if source in ("disabled", "enabled"):
-        script = SimpleNamespace(
-            game_options=SimpleNamespace(enabled=source == "enabled")
-        )
-        user.parent = SimpleNamespace(parent=script)
-
     def executable_path(owner):
         assert owner is user
-        assert source not in ("stub", "disabled")
-        return bound_path if source in ("bound", "enabled") else None
+        assert source != "stub"
+        return bound_path if source == "bound" else None
 
     monkeypatch.setattr(records, "client_executable_path", executable_path)
 
     patch = records.user_field_patch(user)
     records.write_game_account(tmp_path, patch)
     assert records.read_game_account(tmp_path)["game_path"] == str(
-        bound_path if source in ("bound", "enabled") else legacy_path
+        bound_path if source == "bound" else legacy_path
     )
 
 
@@ -104,7 +98,6 @@ async def test_restoring_injection_preserves_new_progress_and_reports_partial_fa
     proxy.script_root_path = root
     proxy._injected_slots = [(1001, backup)]
     proxy._slot_users = {1001: (user, config.users[uid])}
-    proxy._shutdown_after_success = True
 
     read_bytes = Path.read_bytes
     iterdir = Path.iterdir
@@ -136,9 +129,9 @@ async def test_restoring_injection_preserves_new_progress_and_reports_partial_fa
         assert healthy.read_bytes() == b"opaque_progress: independent\n"
     if fault == "none":
         assert progress.read_bytes() == b"opaque_progress: new\n"
-        assert user.status == "完成" and proxy._shutdown_after_success
+        assert user.status == "完成"
     else:
-        assert user.status == "异常" and not proxy._shutdown_after_success
+        assert user.status == "异常"
         assert (backup / "app_run_record/a-opaque.yml").read_bytes() == (
             b"opaque_progress: original\n"
         )

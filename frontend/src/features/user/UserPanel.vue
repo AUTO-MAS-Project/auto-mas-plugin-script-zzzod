@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onScopeDispose, onUnmounted, provide, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { QuestionCircleOutlined, SettingOutlined } from '@ant-design/icons-vue'
-import { BasicInfoBlock, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
-import { FieldLabelWithHint, NoData, SectionCard } from '@auto-mas/ui'
+import { SettingOutlined } from '@ant-design/icons-vue'
+import { BasicInfoBlock, DeclarativeGroup, GameBindingBlock, NotifyBlock, ScriptHooksBlock } from '@auto-mas/blocks'
+import { FieldLabelWithHint, SectionCard } from '@auto-mas/ui'
 import { usePanel, type PluginPanelContext } from '@auto-mas/host'
 import { translatePanelLabel } from '../../shared/panelLabels'
-import type { Value, Option } from '../../shared/types'
+import type { Option } from '../../shared/types'
 import { createOperationFeedback, operationFeedbackKey } from '../../shared/operationFeedback'
 import { zzzodRequests, type ZzzOdRequestError } from '../../shared/zzzodRequests'
 import { selectPopupProps } from '../../shared/selectProps'
@@ -18,12 +18,10 @@ import type {
   Task,
 } from '../../shared/types'
 import InstanceManager from './InstanceManager.vue'
-import LaunchArgumentFields from './LaunchArgumentFields.vue'
 import NativeAccountSection from './NativeAccountSection.vue'
 import TaskBoard from './TaskBoard.vue'
 import TeamSettings from './TeamSettings.vue'
 import UserConfigSource from './UserConfigSource.vue'
-import UserGame from './UserGame.vue'
 
 const props = defineProps<{ panel: PluginPanelContext }>()
 const panel = usePanel(props.panel)
@@ -57,7 +55,6 @@ const catalog = ref<CatalogItem[]>([])
 const native = ref<NativeConfig>()
 const nativeAccount = ref<Record<string, string>>({})
 const nativeAccountBaseline = ref<Record<string, string>>({})
-const nativeLaunchAdvanceBaseline = ref('')
 const nativeScopeKey = ref('')
 const loading = ref(true)
 const nativeLoading = ref(false)
@@ -68,19 +65,10 @@ const importIdx = ref<string>()
 const importLoading = ref(false)
 const reloadHint = ref(false)
 const importRevision = ref(0)
-const launchArgsOpen = ref<string[]>([])
 
 const nativeMode = computed(() => config.value.info?.mode === 'native')
 const hasRoot = computed(() => Boolean(scriptRoot.value))
-const taskDescription = computed(() => {
-  const labels = {
-    openConfig: openConfigLabel.value,
-    management: hostT('core.edit.configurationManagement'),
-  }
-  return nativeMode.value
-    ? t('directTasksDesc', labels)
-    : t('oneDragonDesc', { ...labels, actions: hostT('core.edit.configSourceActions') })
-})
+const taskDescription = computed(() => t(nativeMode.value ? 'directTasksDesc' : 'oneDragonDesc'))
 const instanceOptions = computed<Option[]>(() =>
   instances.value.map(item => ({
     label: `${String(item.idx).padStart(2, '0')} - ${item.name}`,
@@ -94,11 +82,11 @@ const selectedInstanceValue = computed(() => {
   const idx = native.value?.instanceIdx
   return idx === undefined ? undefined : String(idx)
 })
-const afterDoneOptions = computed(() => [
-  { value: '无', label: t('afterDoneNone') },
-  { value: '关闭游戏', label: t('afterDoneCloseGame') },
-  { value: '关机', label: t('afterDoneShutdown') },
+const credentials = computed(() => nativeMode.value ? [] : [
+  { field: 'id', label: t('account'), hint: t('accountHint'), placeholder: t('accountPlaceholder') },
+  { field: 'password', type: 'password' as const, label: t('password'), hint: t('passwordHint'), placeholder: t('passwordPlaceholder') },
 ])
+const instancesCollapsed = ref(true)
 const instanceRunOptions = computed(() => [
   { value: '仅运行当前', label: t('instanceRunCurrent') },
   { value: '全部实例', label: t('instanceRunAll') },
@@ -128,15 +116,6 @@ const launcherOptions = computed(() => [
     hint: t('launcherIntegratedHint'),
   },
 ])
-const launchArgs = computed(() => native.value?.launchArgs ?? null)
-const afterDoneValue = computed(() =>
-  nativeMode.value ? String(native.value?.afterDone ?? '无') : String(config.value.one_dragon?.after_done ?? '关闭游戏')
-)
-const launchArgumentOn = computed(() =>
-  nativeMode.value
-    ? Boolean(launchArgs.value?.launch_argument)
-    : Boolean(config.value.game_options?.launch_argument)
-)
 const taskScope = computed(() =>
   JSON.stringify([
     scriptRoot.value,
@@ -208,10 +187,6 @@ const taskList = computed<Task[] | null>(() => {
   ]
 })
 
-watch(launchArgumentOn, on => {
-  launchArgsOpen.value = on ? ['launch-args'] : []
-})
-
 // 配置源切换（独立 <-> 原生）即时生效，无需重新打开页面。
 watch(
   () => String(config.value.info?.mode ?? ''),
@@ -223,23 +198,19 @@ watch(
         if (!instances.value.length) await loadInstances()
         const selected = pickNativeInstance(instances.value)
         if (selected === undefined) {
-          applyNative(undefined, { preserveAccountDraft: false, preserveLaunchDraft: false })
+          applyNative(undefined, { preserveAccountDraft: false })
           return
         }
-        await loadNative(selected, { preserveAccountDraft: false, preserveLaunchDraft: false })
+        await loadNative(selected, { preserveAccountDraft: false })
       })
       return
     }
     if (base !== 'native' && previous === 'native') {
       nativeVersion++
-      applyNative(undefined, { preserveAccountDraft: false, preserveLaunchDraft: false })
+      applyNative(undefined, { preserveAccountDraft: false })
     }
   }
 )
-
-function selectLaunchArgsPanel(key: string | number | Array<string | number>) {
-  launchArgsOpen.value = (Array.isArray(key) ? key : [key]).map(item => String(item))
-}
 
 function getNative(instanceIdx: number) {
   return get<NativeConfig>('native-config', { instanceIdx })
@@ -255,14 +226,12 @@ function pickNativeInstance(items: Instance[]): number | undefined {
 
 type ApplyNativeOptions = {
   preserveAccountDraft?: boolean
-  preserveLaunchDraft?: boolean
   rootPath?: string
 }
 
 function applyNative(data: NativeConfig | undefined, options: ApplyNativeOptions = {}) {
   const {
     preserveAccountDraft = true,
-    preserveLaunchDraft = true,
     rootPath = scriptRoot.value,
   } = options
   const nextScopeKey = data === undefined ? '' : `${rootPath}#${data.instanceIdx}`
@@ -286,25 +255,8 @@ function applyNative(data: NativeConfig | undefined, options: ApplyNativeOptions
   }
   nativeAccountBaseline.value = incoming
 
-  const incomingAdvance = data?.launchArgs?.launch_argument_advance ?? ''
-  const currentAdvance = native.value?.launchArgs?.launch_argument_advance
-  const nextData =
-    sameScope &&
-    preserveLaunchDraft &&
-    data?.launchArgs &&
-    currentAdvance !== undefined &&
-    currentAdvance !== nativeLaunchAdvanceBaseline.value
-      ? {
-          ...data,
-          launchArgs: {
-            ...data.launchArgs,
-            launch_argument_advance: currentAdvance,
-          },
-        }
-      : data
-  nativeLaunchAdvanceBaseline.value = incomingAdvance
   nativeScopeKey.value = nextScopeKey
-  native.value = nextData
+  native.value = data
 }
 
 async function loadInstances() {
@@ -349,7 +301,6 @@ async function refresh() {
       catalog.value = []
       applyNative(undefined, {
         preserveAccountDraft: false,
-        preserveLaunchDraft: false,
         rootPath: '',
       })
       reloadHint.value = false
@@ -360,7 +311,6 @@ async function refresh() {
     if (!nativeMode.value || !instances.value.length) {
       applyNative(undefined, {
         preserveAccountDraft: false,
-        preserveLaunchDraft: false,
         rootPath,
       })
     } else {
@@ -368,7 +318,6 @@ async function refresh() {
       if (selected !== undefined) {
         await loadNative(selected, {
           preserveAccountDraft: true,
-          preserveLaunchDraft: true,
           rootPath,
         })
       }
@@ -425,7 +374,6 @@ async function refreshNativeInBackground() {
     if (selected === undefined) {
       applyNative(undefined, {
         preserveAccountDraft: false,
-        preserveLaunchDraft: false,
         rootPath,
       })
       return
@@ -437,7 +385,6 @@ async function refreshNativeInBackground() {
     }
     applyNative(data, {
       preserveAccountDraft: true,
-      preserveLaunchDraft: true,
       rootPath,
     })
   } catch {
@@ -456,7 +403,7 @@ function onTaskDragging(active: boolean) {
 
 function selectInstance(next: unknown) {
   void run(() =>
-    loadNative(Number(next), { preserveAccountDraft: false, preserveLaunchDraft: false })
+    loadNative(Number(next), { preserveAccountDraft: false })
   )
 }
 
@@ -468,12 +415,12 @@ async function updateInstances(items: Instance[], added?: number) {
     items.find(item => item.active)?.idx ??
     items[0]?.idx
   if (selected === undefined || selected === native.value?.instanceIdx) return
-  await loadNative(selected, { preserveAccountDraft: false, preserveLaunchDraft: false })
+  await loadNative(selected, { preserveAccountDraft: false })
 }
 
 function clearDeletedInstance(idx: number) {
   if (native.value?.instanceIdx === idx) {
-    applyNative(undefined, { preserveAccountDraft: false, preserveLaunchDraft: false })
+    applyNative(undefined, { preserveAccountDraft: false })
   }
 }
 
@@ -507,10 +454,6 @@ function persistNative(
     })
 }
 
-function saveNative(patch: object, options: ApplyNativeOptions = {}) {
-  void run(() => persistNative(patch, options))
-}
-
 function saveNativeAccount() {
   void run(async () => {
     nativeSaving.value = true
@@ -521,23 +464,13 @@ function saveNativeAccount() {
       }
       await persistNative(
         { account: changed },
-        { preserveAccountDraft: false, preserveLaunchDraft: true }
+        { preserveAccountDraft: false }
       )
       panel.notify('success', t('nativeSaved'))
     } finally {
       nativeSaving.value = false
     }
   })
-}
-
-function saveNativeLaunchField(key: string, value: string | boolean) {
-  saveNative(
-    { launchArgs: { [key]: value } },
-    {
-      preserveAccountDraft: true,
-      preserveLaunchDraft: key !== 'launch_argument_advance',
-    }
-  )
 }
 
 function mergeNativeTasks(tasks: Task[]) {
@@ -688,7 +621,6 @@ function reorderTasks(payload: { tasks: Task[]; expectedOrder: string[] }) {
         if (err?.code === 409 && err.data && Array.isArray(err.data.tasks)) {
           applyNative(err.data, {
             preserveAccountDraft: true,
-            preserveLaunchDraft: true,
             rootPath,
           })
           taskSyncToken.value++
@@ -707,49 +639,6 @@ function setNativeAccountValue(key: string, value: string) {
   nativeAccount.value = { ...nativeAccount.value, [key]: value }
 }
 
-function saveGame(field: string, value: Value) {
-  void run(async () => {
-    const result = await panel.saveConfig([{ group: 'game_options', field: field, value: value }], 'commit')
-    if (!result.ok) throw new Error(result.message || t('saveFailed'))
-  })
-}
-
-function saveGameScreenSize(value: string) {
-  saveGame('screen_size', value)
-}
-
-function saveGameFullScreen(value: string) {
-  saveGame('full_screen', value)
-}
-
-function saveGamePopupWindow(value: boolean) {
-  saveGame('popup_window', value)
-}
-
-function saveGameDx12(value: boolean) {
-  saveGame('dx12', value)
-}
-
-function saveGameMonitor(value: string) {
-  saveGame('monitor', value)
-}
-
-function saveGameAdvancedArguments(value: string) {
-  saveGame('launch_argument_advance', value)
-}
-
-function saveAfterDone(next: unknown) {
-  const value = String(next ?? '')
-  if (nativeMode.value) {
-    saveNative({ afterDone: value })
-    return
-  }
-  void run(async () => {
-    const result = await panel.saveConfig([{ group: 'one_dragon', field: 'after_done', value: value }], 'commit')
-    if (!result.ok) throw new Error(result.message || t('saveFailed'))
-  })
-}
-
 function saveInstanceRunMode(next: unknown) {
   const value = String(next ?? '')
   void run(async () => {
@@ -761,18 +650,6 @@ function saveInstanceRunMode(next: unknown) {
 function saveLauncherMode(next: unknown) {
   void run(async () => {
     const result = await panel.saveConfig([{ group: 'info', field: 'launcher_mode', value: String(next ?? '自动') }], 'commit')
-    if (!result.ok) throw new Error(result.message || t('saveFailed'))
-  })
-}
-
-function saveLaunchArgument(raw: unknown) {
-  const value = Boolean(raw)
-  if (nativeMode.value) {
-    saveNativeLaunchField('launch_argument', value)
-    return
-  }
-  void run(async () => {
-    const result = await panel.saveConfig([{ group: 'game_options', field: 'launch_argument', value: value }], 'commit')
     if (!result.ok) throw new Error(result.message || t('saveFailed'))
   })
 }
@@ -843,16 +720,18 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="zzzod-page">
+  <a-flex vertical :gap="32">
     <a-alert v-if="error" type="error" show-icon closable :message="error" @close="error = ''" />
 
     <a-alert v-if="!hasRoot && !loading" type="info" show-icon :message="t('rootPathRequired')" />
 
-    <BasicInfoBlock :panel="panel">
-      <UserConfigSource :panel="panel" />
+    <BasicInfoBlock :panel="panel" :extra-fields="credentials" />
+    <GameBindingBlock :panel="panel" />
+    <UserConfigSource :panel="panel" />
 
-      <template v-if="hasRoot">
-        <a-form-item v-if="nativeMode">
+    <template v-if="hasRoot">
+      <SectionCard variant="plain" :title="t('oneDragonSettings')">
+        <template v-if="nativeMode" #actions>
           <a-tooltip :title="t('openNativeConfigHint')">
             <a-button
               type="primary"
@@ -865,96 +744,85 @@ onUnmounted(() => {
               {{ openConfigLabel }}
             </a-button>
           </a-tooltip>
-        </a-form-item>
-        <a-row :gutter="24">
-          <a-col v-if="nativeMode" :xs="24" :md="12">
-            <a-form-item>
-              <template #label>
-                <FieldLabelWithHint
-                  :text="t('directInstanceRun')"
-                  :hint="t('directInstanceRunHint')"
-                  variant="form"
-                />
-              </template>
-              <a-select
-                v-bind="selectPopupProps"
-                :value="native?.instanceRun ?? '全部实例'"
-                :options="instanceRunOptions"
-                size="large"
-                style="width: 100%"
-                :disabled="disabled || nativeLoading"
-                @change="saveInstanceRunMode"
-              />
-            </a-form-item>
-          </a-col>
-          <a-col v-else :xs="24" :md="12">
-            <a-form-item>
-              <template #label>
-                <FieldLabelWithHint
-                  :text="t('quickImport')"
-                  :hint="t('importConfigHint')"
-                  variant="form"
-                />
-              </template>
-              <a-space-compact block size="large">
+        </template>
+        <a-form layout="vertical">
+          <a-row :gutter="24">
+            <a-col :xs="24" :md="nativeMode ? 8 : 12">
+              <a-form-item>
+                <template #label>
+                  <span class="zzzod-form-label">{{ t('launcherMode') }}</span>
+                </template>
                 <a-select
                   v-bind="selectPopupProps"
-                  v-model:value="importIdx"
-                  class="zzzod-import-select"
-                  :options="importOptions"
+                  :value="String(config.info?.launcher_mode ?? '自动')"
                   size="large"
-                  :placeholder="t('importPlaceholder')"
+                  style="width: 100%"
                   :loading="loading"
                   :disabled="disabled"
-                  allow-clear
-                />
-                <a-button
-                  size="large"
-                  :loading="importLoading"
-                  :disabled="disabled || importIdx === undefined"
-                  @click="importConfig"
+                  :options="launcherOptions"
+                  @change="saveLauncherMode"
                 >
-                  {{ t('import') }}
-                </a-button>
-              </a-space-compact>
-            </a-form-item>
-          </a-col>
-          <a-col :xs="24" :md="12">
-            <a-form-item>
-              <template #label>
-                <span class="zzzod-form-label">{{ t('launcherMode') }}</span>
-              </template>
-              <a-select
-                v-bind="selectPopupProps"
-                :value="String(config.info?.launcher_mode ?? '自动')"
-                size="large"
-                style="width: 100%"
-                :loading="loading"
-                :disabled="disabled"
-                :options="launcherOptions"
-                @change="saveLauncherMode"
-              >
-                <template #option="{ label, hint }">
-                  <a-tooltip :title="hint">
-                    <span class="zzzod-launcher-option">{{ label }}</span>
-                  </a-tooltip>
+                  <template #option="{ label, hint }">
+                    <a-tooltip :title="hint">
+                      <span class="zzzod-launcher-option">{{ label }}</span>
+                    </a-tooltip>
+                  </template>
+                </a-select>
+              </a-form-item>
+            </a-col>
+            <a-col v-if="nativeMode" :xs="24" :md="8">
+              <a-form-item>
+                <template #label>
+                  <FieldLabelWithHint
+                    :text="t('directInstanceRun')"
+                    :hint="t('directInstanceRunHint')"
+                    variant="form"
+                  />
                 </template>
-              </a-select>
-            </a-form-item>
-          </a-col>
-        </a-row>
-
-        <template v-if="nativeMode">
-          <InstanceManager :panel="panel"
-            :instances="instances"
-            :update-instances="updateInstances"
-            :selected="native?.instanceIdx"
-            :deleted="clearDeletedInstance"
-            :disabled="loading"
-          />
-
-          <a-row :gutter="24">
-            <a-col :xs="24" :md="12">
+                <a-select
+                  v-bind="selectPopupProps"
+                  :value="native?.instanceRun ?? '全部实例'"
+                  :options="instanceRunOptions"
+                  size="large"
+                  style="width: 100%"
+                  :disabled="disabled || nativeLoading"
+                  @change="saveInstanceRunMode"
+                />
+              </a-form-item>
+            </a-col>
+            <a-col v-else :xs="24" :md="12">
+              <a-form-item>
+                <template #label>
+                  <FieldLabelWithHint
+                    :text="t('quickImport')"
+                    :hint="t('importConfigHint')"
+                    variant="form"
+                  />
+                </template>
+                <a-space-compact block size="large">
+                  <a-select
+                    v-bind="selectPopupProps"
+                    v-model:value="importIdx"
+                    class="zzzod-import-select"
+                    :options="importOptions"
+                    size="large"
+                    :placeholder="t('importPlaceholder')"
+                    :loading="loading"
+                    :disabled="disabled"
+                    allow-clear
+                  />
+                  <a-button
+                    size="large"
+                    :loading="importLoading"
+                    :disabled="disabled || importIdx === undefined"
+                    @click="importConfig"
+                  >
+                    {{ t('import') }}
+                  </a-button>
+                </a-space-compact>
+              </a-form-item>
+            </a-col>
+            <a-col v-if="nativeMode" :xs="24" :md="8">
               <a-form-item>
                 <template #label>
                   <FieldLabelWithHint
@@ -977,131 +845,66 @@ onUnmounted(() => {
               </a-form-item>
             </a-col>
           </a-row>
-
-          <a-alert type="info" show-icon :message="t('directBindAlert')" />
-
-          <NativeAccountSection :panel="panel"
-            :fields="native?.account ?? []"
-            :values="nativeAccount"
-            :loading="nativeLoading"
-            :saving="nativeSaving"
-            :selected="native?.instanceIdx ?? null"
-            :disabled="disabled"
-            @update:value="setNativeAccountValue"
-            @save="saveNativeAccount"
-          />
-        </template>
-
-        <UserGame :panel="panel" v-else :disabled="loading || disabled" />
-
-        <a-row :gutter="24">
-          <a-col :xs="24" :md="12">
-            <a-form-item>
-              <template #label>
-                <FieldLabelWithHint :text="t('afterDone')" :hint="t('afterDoneHint')" variant="form" />
-              </template>
-              <a-select
-                v-bind="selectPopupProps"
-                :value="afterDoneValue"
-                :options="afterDoneOptions"
-                size="large"
-                style="width: 100%"
-                :loading="nativeLoading"
-                :disabled="disabled"
-                @change="saveAfterDone"
-              />
-            </a-form-item>
-          </a-col>
-        </a-row>
-      </template>
-    </BasicInfoBlock>
-
-    <GameBindingBlock :panel="panel" />
-
-    <a-form v-if="hasRoot" layout="vertical" class="zzzod-panel">
-      <SectionCard variant="plain" :title="t('launchArgsTitle')">
-        <template #actions>
-          <a-tooltip :title="t('launchArgsSwitchHint')">
-            <QuestionCircleOutlined class="zzzod-help-icon" />
-          </a-tooltip>
-          <a-switch
-            :checked="launchArgumentOn"
-            :disabled="disabled || nativeLoading"
-            @change="saveLaunchArgument"
-          />
-        </template>
-        <p class="zzzod-section-desc">{{ t('launchArgsDesc') }}</p>
-        <a-collapse :active-key="launchArgsOpen" :bordered="false" @change="selectLaunchArgsPanel">
-          <a-collapse-panel key="launch-args" :header="t('launchArgsDetail')">
-            <a-spin :spinning="nativeLoading">
-              <template v-if="nativeMode">
-                <LaunchArgumentFields :panel="panel"
-                  v-if="launchArgs"
-                  v-model:screen-size="launchArgs.screen_size"
-                  v-model:full-screen="launchArgs.full_screen"
-                  v-model:popup-window="launchArgs.popup_window"
-                  v-model:dx12="launchArgs.dx12"
-                  v-model:monitor="launchArgs.monitor"
-                  v-model:advanced-arguments="launchArgs.launch_argument_advance"
-                  :disabled="disabled || !launchArgs.launch_argument"
-                  @save-screen-size="saveNativeLaunchField('screen_size', $event)"
-                  @save-full-screen="saveNativeLaunchField('full_screen', $event)"
-                  @save-popup-window="saveNativeLaunchField('popup_window', $event)"
-                  @save-dx12="saveNativeLaunchField('dx12', $event)"
-                  @save-monitor="saveNativeLaunchField('monitor', $event)"
-                  @save-advanced-arguments="saveNativeLaunchField('launch_argument_advance', $event)"
-                />
-                <NoData v-else :description="t('directPickInstanceFirst')" />
-              </template>
-              <LaunchArgumentFields :panel="panel"
-                v-else
-                :screen-size="String(config.game_options?.screen_size ?? '1920x1080')"
-                :full-screen="String(config.game_options?.full_screen ?? '0')"
-                :popup-window="Boolean(config.game_options?.popup_window)"
-                :dx12="Boolean(config.game_options?.dx12)"
-                :monitor="String(config.game_options?.monitor ?? '1')"
-                :advanced-arguments="String(config.game_options?.launch_argument_advance ?? '')"
-                :disabled="disabled || !launchArgumentOn"
-                @save-screen-size="saveGameScreenSize"
-                @save-full-screen="saveGameFullScreen"
-                @save-popup-window="saveGamePopupWindow"
-                @save-dx12="saveGameDx12"
-                @save-monitor="saveGameMonitor"
-                @save-advanced-arguments="saveGameAdvancedArguments"
-              />
-            </a-spin>
-          </a-collapse-panel>
-        </a-collapse>
-      </SectionCard>
-
-      <SectionCard variant="plain">
+        </a-form>
         <a-alert v-if="reloadHint" type="info" show-icon :message="t('importReload')" />
-        <TaskBoard :panel="panel"
-          v-if="taskList"
-          :key="'tasks' + taskScope"
-          :tasks="taskList"
-          :description="taskDescription"
-          :instance-idx="native?.instanceIdx"
-          :disabled="loading || disabled"
-          :sync-token="taskSyncToken"
-          @toggle="toggleTask"
-          @reorder="reorderTasks"
-          @dragging="onTaskDragging"
-        />
-        <a-alert v-else type="error" show-icon :message="t('appListInvalid')" />
-        <TeamSettings
-          :panel="panel"
-          v-if="!nativeMode || native"
-          :key="'teams' + taskScope"
-          :instance-idx="nativeMode ? native?.instanceIdx : undefined"
-          :disabled="loading || disabled"
-        />
       </SectionCard>
-    </a-form>
 
+      <template v-if="nativeMode">
+        <SectionCard
+          v-model:collapsed="instancesCollapsed"
+          variant="plain"
+          collapsible
+          :title="t('instancesManage')"
+        >
+          <InstanceManager :panel="panel"
+            :instances="instances"
+            :update-instances="updateInstances"
+            :selected="native?.instanceIdx"
+            :deleted="clearDeletedInstance"
+            :disabled="loading"
+          />
+        </SectionCard>
+        <SectionCard variant="plain" :title="t('nativeAccount')">
+          <a-form layout="vertical">
+            <NativeAccountSection :panel="panel"
+              :fields="native?.account ?? []"
+              :values="nativeAccount"
+              :loading="nativeLoading"
+              :saving="nativeSaving"
+              :selected="native?.instanceIdx ?? null"
+              :disabled="disabled"
+              @update:value="setNativeAccountValue"
+              @save="saveNativeAccount"
+            />
+          </a-form>
+        </SectionCard>
+      </template>
+      <DeclarativeGroup v-else :panel="panel" :groups="['game_options']" />
+
+      <TaskBoard :panel="panel"
+        v-if="taskList"
+        :key="'tasks' + taskScope"
+        :tasks="taskList"
+        :description="taskDescription"
+        :instance-idx="native?.instanceIdx"
+        :disabled="loading || disabled"
+        :sync-token="taskSyncToken"
+        @toggle="toggleTask"
+        @reorder="reorderTasks"
+        @dragging="onTaskDragging"
+      />
+      <a-alert v-else type="error" show-icon :message="t('appListInvalid')" />
+      <TeamSettings
+        :panel="panel"
+        v-if="!nativeMode || native"
+        :key="'teams' + taskScope"
+        :instance-idx="nativeMode ? native?.instanceIdx : undefined"
+        :disabled="loading || disabled"
+      />
+    </template>
     <a-spin v-else-if="loading" />
 
     <ScriptHooksBlock :panel="panel" />
     <NotifyBlock :panel="panel" />
-  </div>
+  </a-flex>
 </template>

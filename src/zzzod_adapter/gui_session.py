@@ -22,7 +22,7 @@ import asyncio
 import json
 from contextlib import ExitStack
 
-from auto_mas_core import Config, ModeWorker, TaskMode
+from auto_mas_core import Config, ScriptConfigWorker, ScriptViewWorker, TaskMode
 from auto_mas_core.host.services import script_install
 from auto_mas_core.host.utils import ProcessInfo, ProcessManager, get_logger
 
@@ -37,7 +37,6 @@ from .tools import (
     instance_dir,
     launch_args_patch,
     normalize_app_group_entries,
-    read_after_done,
     read_app_group,
     read_game,
     read_game_account,
@@ -54,7 +53,7 @@ from .tools import (
 logger = get_logger("ZZZ-OD 脚本设置")
 
 
-class _GuiSession(ModeWorker):
+class _GuiSession:
     """共享打开和恢复逻辑，专用 worker 声明不同的公开调度模式。"""
 
     def __init__(self, expander, user, config, *, device=None):
@@ -145,9 +144,6 @@ class _GuiSession(ModeWorker):
                 self.root_path,
                 [(slot, f"MAS-{self.cur_user_config.info.name}")],
                 active_idx=slot,
-                after_done=None
-                if self.view_only
-                else str(self.cur_user_config.one_dragon.after_done or "关闭游戏"),
             )
             if self.view_only:
                 logger.info(
@@ -268,14 +264,6 @@ class _GuiSession(ModeWorker):
         all_apps = normalize_app_group_entries(read_app_group(slot_dir))
         cfg.one_dragon.app_list = json.dumps(all_apps, ensure_ascii=False)
         await cfg.commit()
-        # 「结束后」：视图由会话注入该键，GUI 所见即可回读；必须在
-        # restore_instance_view 还原前执行（本函数由 final_task 在还原前调用）
-        cfg.one_dragon.after_done = (
-            type(cfg.one_dragon)
-            .model_validate({"after_done": read_after_done(self.root_path)})
-            .after_done
-        )
-        await cfg.commit()
         logger.info(
             f"绑定槽 {slot:02d} 会话改动已回读账号配置 (任务 {len(all_apps)} 项)"
         )
@@ -311,13 +299,9 @@ class _GuiSession(ModeWorker):
             self._has_installation = False
 
 
-class ZzzOdConfigWorker(_GuiSession):
+class ZzzOdConfigWorker(_GuiSession, ScriptConfigWorker):
     """原生 GUI 配置会话。"""
 
-    mode = TaskMode.SCRIPT_CONFIG
 
-
-class ZzzOdViewWorker(_GuiSession):
+class ZzzOdViewWorker(_GuiSession, ScriptViewWorker):
     """原生 GUI 查看会话，关闭时跳过写回。"""
-
-    mode = TaskMode.SCRIPT_VIEW

@@ -446,10 +446,6 @@ class ZzzOdNativeConfigOut(OutBase):
         ...,
         description="运行实例（one_dragon.yml instance_run 原值：仅运行当前/全部实例）",
     )
-    afterDone: str = Field(
-        ...,
-        description="游戏结束后操作（one_dragon.yml after_done 原值：无/关闭游戏/关机）",
-    )
     launchArgs: Optional[ZzzOdNativeLaunchArgs] = Field(
         default=None, description="游戏启动参数（game.yml，缺失字段合并上游默认值）"
     )
@@ -489,10 +485,6 @@ class ZzzOdNativeConfigIn(BaseModel):
     instanceRun: Optional[str] = Field(
         default=None,
         description="运行实例（仅运行当前/全部实例，白名单校验后写回 one_dragon.yml；缺省不写回）",
-    )
-    afterDone: Optional[str] = Field(
-        default=None,
-        description="游戏结束后操作（无/关闭游戏/关机，白名单校验后写回 one_dragon.yml；缺省不写回）",
     )
     launchArgs: Optional[ZzzOdNativeLaunchArgsPatch] = Field(
         default=None, description="游戏启动参数（支持单字段增量提交；缺省不写回）"
@@ -1281,7 +1273,6 @@ async def get_zzzod_native_config_api(
             tasks=[ZzzOdNativeTaskOut(**t) for t in data["tasks"]],
             instanceRun=data["instanceRun"],
             launchArgs=ZzzOdNativeLaunchArgs(**data["launchArgs"]),
-            afterDone=data["afterDone"],
         )
     except Exception as e:
         logger.opt(exception=True).warning(
@@ -1296,7 +1287,6 @@ async def get_zzzod_native_config_api(
             account=[],
             tasks=[],
             instanceRun="仅运行当前",
-            afterDone="无",
         )
 
 
@@ -1312,7 +1302,7 @@ async def get_zzzod_native_config_api(
 async def save_zzzod_native_config_api(
     script: ZzzOdNativeConfigIn = Body(...),
 ) -> ZzzOdNativeConfigOut:
-    """白名单过滤后写回所选实例 game_account.yml、_group.yml、instance_run 与 after_done，随后回读最新数据。"""
+    """白名单过滤后写回所选实例 game_account.yml、_group.yml 与 instance_run，随后回读最新数据。"""
 
     from .tools import NativeTaskOrderConflictError
 
@@ -1336,7 +1326,6 @@ async def save_zzzod_native_config_api(
             launch_args=script.launchArgs.model_dump(exclude_none=True)
             if script.launchArgs is not None
             else None,
-            after_done=script.afterDone,
         )
         return ZzzOdNativeConfigOut(
             code=200,
@@ -1347,7 +1336,6 @@ async def save_zzzod_native_config_api(
             account=[ZzzOdNativeAccountField(**f) for f in data["account"]],
             tasks=[ZzzOdNativeTaskOut(**t) for t in data["tasks"]],
             instanceRun=data["instanceRun"],
-            afterDone=data["afterDone"],
             launchArgs=ZzzOdNativeLaunchArgs(**data["launchArgs"]),
         )
     except NativeTaskOrderConflictError as e:
@@ -1363,7 +1351,6 @@ async def save_zzzod_native_config_api(
             account=[ZzzOdNativeAccountField(**f) for f in latest["account"]],
             tasks=[ZzzOdNativeTaskOut(**t) for t in latest["tasks"]],
             instanceRun=latest["instanceRun"],
-            afterDone=latest["afterDone"],
             launchArgs=ZzzOdNativeLaunchArgs(**latest["launchArgs"]),
         )
     except Exception as e:
@@ -1379,7 +1366,6 @@ async def save_zzzod_native_config_api(
             account=[],
             tasks=[],
             instanceRun="仅运行当前",
-            afterDone=script.afterDone or "无",
         )
 
 

@@ -19,7 +19,6 @@ from zzzod_adapter.tools import (
     write_app_group,
 )
 from zzzod_adapter.tools.zzz_od_config import (
-    write_after_done,
     write_game,
     write_game_account,
 )
@@ -51,6 +50,7 @@ async def test_gui_session_restores_registry_and_view_skips_readback(
     baseline = b"instance_list:\n  - idx: 1\n    name: Native\n    active: true\n"
     if source == "script":
         baseline = baseline.replace(b"true", b"false")
+    baseline += "after_done: 关机\n".encode()
     registry.write_bytes(baseline)
     old_apps = [{"app_id": "mail", "enabled": False}]
     slot_apps = [{"app_id": "history", "enabled": True}]
@@ -106,7 +106,7 @@ async def test_gui_session_restores_registry_and_view_skips_readback(
             write_app_group(slot_dir, new_apps)
             write_game_account(slot_dir, {"game_region": "eu", "game_language": "en"})
             write_game(slot_dir, {"screen_size": "2560x1440"})
-            write_after_done(root, "无")
+            assert b"after_done" not in registry.read_bytes()
         started.set()
 
     monkeypatch.setattr(
@@ -140,6 +140,6 @@ async def test_gui_session_restores_registry_and_view_skips_readback(
         assert user_config.game_options.game_region == "eu"
         assert user_config.game_options.game_language == "en"
         assert user_config.game_options.screen_size == "2560x1440"
-        assert user_config.one_dragon.after_done == "无"
+        assert "after_done" not in (await user_config.to_dict())["one_dragon"]
         assert shown == old_apps
         assert json.loads(user_config.one_dragon.app_list) == new_apps

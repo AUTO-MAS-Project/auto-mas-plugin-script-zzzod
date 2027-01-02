@@ -30,16 +30,6 @@ export type CatalogItem = {
 
 export type NativeTask = CatalogItem & { enabled: boolean }
 
-export type NativeLaunchArgs = {
-  launch_argument: boolean
-  screen_size: string
-  full_screen: string
-  popup_window: boolean
-  dx12: boolean
-  monitor: string
-  launch_argument_advance: string
-}
-
 export type NativeAccountField = {
   key: string
   title: string
@@ -53,8 +43,6 @@ export type NativeConfig = {
   account: NativeAccountField[]
   tasks: NativeTask[]
   instanceRun: string
-  afterDone: string
-  launchArgs: NativeLaunchArgs | null
 }
 
 export type TaskConfigField = {
