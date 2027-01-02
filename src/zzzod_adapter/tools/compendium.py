@@ -92,12 +92,11 @@ def _display(item: dict, name_key: str, display_key: str) -> str:
     return str(item.get(display_key) or item.get(name_key) or "")
 
 
-def train_categories(root: Path) -> list[dict]:
+def train_categories(root: Path, *, hunt_only: bool = False) -> list[dict]:
     """「训练」tab 的副本级联树（体力刷本 / 恶名狩猎计划共用）。
 
     返回 ``[{name, label, mission_types: [{name, display, missions:
-    [{name, display}]}]}]``；恶名狩猎分类与上游 CompendiumService 一致展示为
-    「恶名狩猎 深度追猎」。
+    [{name, display}]}]}]``；仅体力刷本将恶名狩猎显示为「恶名狩猎 深度追猎」。
     """
 
     for tab in _read_compendium(root):
@@ -106,6 +105,9 @@ def train_categories(root: Path) -> list[dict]:
         categories: list[dict] = []
         for cat in tab.get("category_list") or []:
             if not isinstance(cat, dict):
+                continue
+            name = str(cat.get("category_name") or "")
+            if hunt_only and name != "恶名狩猎":
                 continue
             mission_types = []
             for mt in cat.get("mission_type_list") or []:
@@ -129,16 +131,38 @@ def train_categories(root: Path) -> list[dict]:
                         ],
                     }
                 )
-            name = str(cat.get("category_name") or "")
             categories.append(
                 {
                     "name": name,
-                    "label": f"{name} 深度追猎" if name == "恶名狩猎" else name,
+                    "label": f"{name} 深度追猎"
+                    if name == "恶名狩猎" and not hunt_only
+                    else name,
                     "mission_types": mission_types,
                 }
             )
         return categories
     return []
+
+
+def validate_notorious_hunt_plans(root: Path, plans: object) -> None:
+    """按编辑器使用的副本字典校验整张计划，避免只改分类后仍传送到错误副本。"""
+
+    if not isinstance(plans, list):
+        raise ValueError("恶名狩猎计划必须是列表")
+    if not plans:
+        return
+    types = {
+        item["name"]
+        for category in train_categories(root, hunt_only=True)
+        for item in category["mission_types"]
+        if item["name"]
+    }
+    for index, plan in enumerate(plans, 1):
+        if not isinstance(plan, dict) or plan.get("category_name") != "恶名狩猎":
+            raise ValueError(f"恶名狩猎计划第 {index} 项的副本必须选择「恶名狩猎」")
+        name = plan.get("mission_type_name")
+        if not isinstance(name, str) or name not in types:
+            raise ValueError(f"请重新选择恶名狩猎计划第 {index} 项的类型")
 
 
 def lost_void_missions(root: Path) -> list[str]:
